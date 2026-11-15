@@ -142,7 +142,67 @@ function getGeminiClient(): GoogleGenAI | null {
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+/**
+ * Extracts readable text from a base64 PDF data URL using pdf-parse v2.
+ */
+async function extractPdfTextFromDataUrl(pdfData?: string): Promise<string> {
+  if (!pdfData || !pdfData.includes(';base64,')) return '';
+  try {
+    const [, base64Body] = pdfData.split(';base64,');
+    if (!base64Body) return '';
+    const buffer = Buffer.from(base64Body, 'base64');
+    const pdfParseMod = (await import('pdf-parse')) as any;
+    const PDFParseClass = pdfParseMod.PDFParse || pdfParseMod.default?.PDFParse;
+    if (PDFParseClass) {
+      const parser = new PDFParseClass({ data: buffer });
+      const res = await parser.getText();
+      await parser.destroy?.();
+      return (res?.text || '').trim();
+    }
+    if (typeof pdfParseMod.default === 'function') {
+      const res = await pdfParseMod.default(buffer);
+      return (res?.text || '').trim();
+    }
+  } catch (err: any) {
+    console.warn('[PDF Extraction Warning]:', err?.message || err);
+  }
+  return '';
+}
+
+/**
+ * Wraps raw 16-bit mono 24kHz PCM bytes returned by Gemini TTS into a playable RIFF/WAV file.
+ */
+function pcm24kMonoToWavBase64(pcmBase64: string): string {
+  const pcmBuf = Buffer.from(pcmBase64, 'base64');
+  const sampleRate = 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcmBuf.length, 40);
+
+  const wavBuf = Buffer.concat([header, pcmBuf]);
+  return `data:audio/wav;base64,${wavBuf.toString('base64')}`;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage = 'Operation timed out'): Promise<T> {
@@ -198,6 +258,12 @@ export async function explainWithSmartDoctor(req: DoctorExplainRequest): Promise
   const openai = getOpenAIClient();
   const gemini = getGeminiClient();
   const modelName = process.env.OPENAI_MODEL || 'gpt-4o';
+  const geminiModel = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+
+  // Extract real text from uploaded PDF bytes if pdfData was supplied
+  const extractedPdfText = req.pdfData ? await extractPdfTextFromDataUrl(req.pdfData) : '';
+  const combinedPdfText = [extractedPdfText, req.pdfText].filter(Boolean).join('\n').trim();
+  const enrichedReq: DoctorExplainRequest = { ...req, pdfText: combinedPdfText };
 
   const levelDescriptions = {
     simple: 'شرح مبسط بلغة سهلة وميسرة مناسبة لطالب في بداية دراسته الهندسية مع التركيز على المفاهيم الأساسية.',
@@ -207,8 +273,8 @@ export async function explainWithSmartDoctor(req: DoctorExplainRequest): Promise
 
   const userInstruction = `
 المحتوى المطلوب شرحه:
-${req.text ? `النص أو السؤال: ${req.text}` : ''}
-${req.pdfText ? `محتوى مستخرج من ملف PDF:\n${req.pdfText.slice(0, 10000)}` : ''}
+${enrichedReq.text ? `النص أو السؤال: ${enrichedReq.text}` : ''}
+${combinedPdfText ? `محتوى مستخرج من ملف PDF:\n${combinedPdfText.slice(0, 12000)}` : ''}
 المستوى المطلوب: ${levelDescriptions[req.level] || levelDescriptions.university}
 التخصص: ${req.discipline || 'هندسة الميكاترونكس'}
 
@@ -264,15 +330,19 @@ ${req.pdfText ? `محتوى مستخرج من ملف PDF:\n${req.pdfText.slice(0
         }
       }
 
-      const completion = await openai.chat.completions.create({
-        model: modelName,
-        messages: [
-          { role: 'system', content: SMART_DOCTOR_SYSTEM_PROMPT },
-          { role: 'user', content: messagesContent },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-      });
+      const completion = await withTimeout(
+        openai.chat.completions.create({
+          model: modelName,
+          messages: [
+            { role: 'system', content: SMART_DOCTOR_SYSTEM_PROMPT },
+            { role: 'user', content: messagesContent },
+          ],
+          response_format: { type: 'json_object' },
+          temperature: 0.2,
+        }),
+        35000,
+        'OpenAI Doctor Explain Timeout'
+      );
 
       const responseText = completion.choices[0]?.message?.content || '{}';
       const parsed = JSON.parse(responseText);
@@ -285,7 +355,7 @@ ${req.pdfText ? `محتوى مستخرج من ملف PDF:\n${req.pdfText.slice(0
         title: parsed.title || 'شرح درس الميكاترونكس',
         coreIdea: parsed.coreIdea || '',
         accuracyAssessment: parsed.accuracyAssessment || { isClear: true, clarityScore: 95 },
-        structuredExplanation: parsed.structuredExplanation || fallbackStructuredExplanation(req),
+        structuredExplanation: parsed.structuredExplanation || fallbackStructuredExplanation(enrichedReq),
         voiceScript: parsed.voiceScript || generateDefaultVoiceScript(parsed.title, parsed.structuredExplanation),
       };
     } catch (err: any) {
@@ -313,25 +383,39 @@ ${req.pdfText ? `محتوى مستخرج من ملف PDF:\n${req.pdfText.slice(0
         }
       }
 
-      const response = await gemini.models.generateContent({
-        model: 'gemini-flash-latest',
-        contents: parts,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-        },
-      });
+      // If PDF binary was provided and yielded minimal text (scanned PDF), attach PDF inline to Gemini
+      if (req.pdfData && req.pdfData.includes(';base64,') && extractedPdfText.length < 150) {
+        const [, pdfB64] = req.pdfData.split(';base64,');
+        if (pdfB64) {
+          parts.push({
+            inlineData: { data: pdfB64, mimeType: 'application/pdf' },
+          });
+        }
+      }
+
+      const response = await withTimeout(
+        gemini.models.generateContent({
+          model: geminiModel,
+          contents: parts,
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+          },
+        }),
+        35000,
+        'Gemini Doctor Explain Timeout'
+      );
 
       const parsed = JSON.parse(response.text || '{}');
       return {
         success: true,
         isAiGenerated: true,
         engineUsed: 'gemini',
-        modelUsed: 'gemini-flash-latest',
+        modelUsed: geminiModel,
         title: parsed.title || 'شرح درس الميكاترونكس',
         coreIdea: parsed.coreIdea || '',
         accuracyAssessment: parsed.accuracyAssessment || { isClear: true, clarityScore: 90 },
-        structuredExplanation: parsed.structuredExplanation || fallbackStructuredExplanation(req),
+        structuredExplanation: parsed.structuredExplanation || fallbackStructuredExplanation(enrichedReq),
         voiceScript: parsed.voiceScript || generateDefaultVoiceScript(parsed.title, parsed.structuredExplanation),
       };
     } catch (gErr: any) {
@@ -339,8 +423,8 @@ ${req.pdfText ? `محتوى مستخرج من ملف PDF:\n${req.pdfText.slice(0
     }
   }
 
-  // 3. High-Quality Deterministic Engineering Knowledge Engine Fallback
-  return generateEngineeringCoreExplanation(req);
+  // 3. Deterministic Engineering & Equations Fallback
+  return generateEngineeringCoreExplanation(enrichedReq);
 }
 
 // -----------------------------------------------------------------------------
@@ -358,6 +442,10 @@ export async function solveExamPaperWithDoctor(params: {
   const openai = getOpenAIClient();
   const gemini = getGeminiClient();
   const modelName = process.env.OPENAI_MODEL || 'gpt-4o';
+  const geminiModel = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+
+  const extractedPdfText = params.pdfData ? await extractPdfTextFromDataUrl(params.pdfData) : '';
+  const combinedPdfText = [extractedPdfText, params.pdfText].filter(Boolean).join('\n').trim();
 
   const prompt = `
 أنت الآن في وضع «حل ورقة الأسئلة والامتحانات الهندسية الكاملة» حتى 30 سؤالاً.
@@ -424,8 +512,8 @@ export async function solveExamPaperWithDoctor(params: {
         messagesContent.push({ type: 'text', text: `نص إضافي من ورقة الأسئلة:\n${params.rawText}` });
       }
 
-      if (params.pdfText) {
-        messagesContent.push({ type: 'text', text: `محتوى مستخرج من ملف PDF:\n${params.pdfText.slice(0, 15000)}` });
+      if (combinedPdfText) {
+        messagesContent.push({ type: 'text', text: `محتوى مستخرج من ملف PDF:\n${combinedPdfText.slice(0, 15000)}` });
       }
 
       if (params.images && params.images.length > 0) {
@@ -449,7 +537,7 @@ export async function solveExamPaperWithDoctor(params: {
           response_format: { type: 'json_object' },
           temperature: 0.1,
         }),
-        7000,
+        45000,
         'OpenAI Exam Paper Timeout'
       );
 
@@ -467,8 +555,8 @@ export async function solveExamPaperWithDoctor(params: {
     try {
       const parts: any[] = [{ text: `${SMART_DOCTOR_SYSTEM_PROMPT}\n\n${prompt}` }];
 
-      if (params.rawText || params.pdfText) {
-        parts.push({ text: `نص الورقة:\n${params.rawText || ''}\n${params.pdfText || ''}` });
+      if (params.rawText || combinedPdfText) {
+        parts.push({ text: `نص الورقة:\n${params.rawText || ''}\n${combinedPdfText}` });
       }
 
       if (params.images && params.images.length > 0) {
@@ -483,21 +571,30 @@ export async function solveExamPaperWithDoctor(params: {
         }
       }
 
+      if (params.pdfData && params.pdfData.includes(';base64,') && extractedPdfText.length < 150) {
+        const [, pdfB64] = params.pdfData.split(';base64,');
+        if (pdfB64) {
+          parts.push({
+            inlineData: { data: pdfB64, mimeType: 'application/pdf' },
+          });
+        }
+      }
+
       const response = await withTimeout(
         gemini.models.generateContent({
-          model: 'gemini-flash-latest',
+          model: geminiModel,
           contents: parts,
           config: {
             responseMimeType: 'application/json',
             temperature: 0.1,
           },
         }),
-        7000,
+        45000,
         'Gemini Exam Generation Timeout'
       );
 
       const parsed = JSON.parse(response.text || '{}');
-      return sanitizeExamResponse(parsed, 'gemini', 'gemini-flash-latest');
+      return sanitizeExamResponse(parsed, 'gemini', geminiModel);
     } catch (gErr: any) {
       console.warn('[Gemini Exam Paper Solver Warning]:', gErr?.message || gErr);
     }
@@ -580,16 +677,20 @@ ${req.previousSolution}
         parts.push({ inlineData: { data: b, mimeType: h.replace('data:', '') || 'image/jpeg' } });
       }
 
-      const res = await gemini.models.generateContent({
-        model: 'gemini-flash-latest',
-        contents: parts,
-      });
+      const res = await withTimeout(
+        gemini.models.generateContent({
+          model: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
+          contents: parts,
+        }),
+        25000,
+        'Gemini Follow-up Timeout'
+      );
 
       const ans = res.text || '';
       return {
         success: true,
         answer: ans,
-        voiceScript: ans.slice(0, 400).replace(/[*#_`]/g, ''),
+        voiceScript: ans.slice(0, 600).replace(/[*#_`]/g, ''),
       };
     } catch (gErr: any) {
       console.warn('[Gemini Follow-up Warning]:', gErr?.message || gErr);
@@ -687,32 +788,91 @@ ${wrongCount > 0 ? `دعنا نراجع معاً الأسئلة التي تحت�
 }
 
 // -----------------------------------------------------------------------------
-// 5. Service: Text-to-Speech (TTS) Backend Synthesis
+// 5. Service: Text-to-Speech (TTS) Backend Synthesis (OpenAI + Gemini WAV)
 // -----------------------------------------------------------------------------
 
-export async function generateDoctorSpeechAudio(text: string): Promise<{ audioBase64?: string; text: string }> {
+export async function generateDoctorSpeechAudio(text: string): Promise<{
+  audioBase64?: string;
+  text: string;
+  engine?: 'openai-tts' | 'gemini-tts' | 'browser';
+}> {
   const openai = getOpenAIClient();
-  const cleanScript = text.slice(0, 4000).replace(/[*#_`]/g, '');
+  const gemini = getGeminiClient();
+  const cleanScript = text
+    .slice(0, 4000)
+    .replace(/[*#_`~[\]()]/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
+  if (!cleanScript) {
+    return { text: '', engine: 'browser' };
+  }
+
+  // 1. Try OpenAI Neural Voice (onyx) if configured
   if (openai) {
     try {
-      const response = await openai.audio.speech.create({
-        model: 'tts-1',
-        voice: 'onyx', // authoritative, deep, calm male voice
-        input: cleanScript,
-        response_format: 'mp3',
-      });
+      const response = await withTimeout(
+        openai.audio.speech.create({
+          model: 'tts-1-hd',
+          voice: 'onyx',
+          input: cleanScript,
+          response_format: 'mp3',
+        }),
+        15000,
+        'OpenAI TTS Timeout'
+      );
 
       const buffer = Buffer.from(await response.arrayBuffer());
       const audioBase64 = `data:audio/mp3;base64,${buffer.toString('base64')}`;
-      return { audioBase64, text: cleanScript };
+      return { audioBase64, text: cleanScript, engine: 'openai-tts' };
     } catch (ttsErr: any) {
       console.warn('[OpenAI TTS Generation Warning]:', ttsErr?.message || ttsErr);
     }
   }
 
-  // Return clean phonetically ready Arabic text for browser synthesis
-  return { text: cleanScript };
+  // 2. Try Gemini 3.8 Flash Lite TTS (Charon — deep authoritative male voice)
+  if (gemini) {
+    try {
+      const ttsResponse = await withTimeout(
+        gemini.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: cleanScript.slice(0, 2200),
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: 'Charon',
+                },
+              },
+            },
+            speechMetadata: {
+              style: 'Speak in clear, measured, calm Classical Arabic like an authoritative university engineering professor.',
+            },
+          } as any,
+        }),
+        15000,
+        'Gemini TTS Timeout'
+      );
+
+      const parts = (ttsResponse as any)?.candidates?.[0]?.content?.parts || [];
+      const inlineAudio = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
+      if (inlineAudio?.data) {
+        const mime = (inlineAudio.mimeType || '').toLowerCase();
+        const audioBase64 =
+          mime.includes('wav') || mime.includes('mp3') || mime.includes('mpeg')
+            ? `data:${inlineAudio.mimeType};base64,${inlineAudio.data}`
+            : pcm24kMonoToWavBase64(inlineAudio.data);
+        return { audioBase64, text: cleanScript, engine: 'gemini-tts' };
+      }
+    } catch (gTtsErr: any) {
+      console.warn('[Gemini TTS Generation Warning]:', gTtsErr?.message || gTtsErr);
+    }
+  }
+
+  // 3. Return normalized Arabic text for phrase-chunked Web Speech synthesis
+  return { text: cleanScript, engine: 'browser' };
 }
 
 // -----------------------------------------------------------------------------
@@ -790,56 +950,232 @@ function fallbackStructuredExplanation(req: DoctorExplainRequest) {
 }
 
 function generateEngineeringCoreExplanation(req: DoctorExplainRequest): DoctorExplainResponse {
-  const query = (req.text || req.topic || '').toLowerCase();
-  const isCircuit = query.includes('دائرة') || query.includes('circuit') || query.includes('أوم') || query.includes('ohm') || query.includes('كيرشوف') || query.includes('kvl') || query.includes('kcl');
-  const isMechanics = query.includes('نيوتن') || query.includes('newton') || query.includes('قوة') || query.includes('force') || query.includes('عزم') || query.includes('torque') || query.includes('سرعة');
-  const isArduino = query.includes('أردوينو') || query.includes('arduino') || query.includes('متحكم') || query.includes('plc') || query.includes('حساس') || query.includes('sensor');
+  const rawInput = `${req.text || ''} ${req.pdfText || ''} ${req.topic || ''}`.trim();
+  const query = rawInput.toLowerCase();
+  const hasUploadedImage = Boolean(req.images && req.images.length > 0);
+  const hasUploadedPdf = Boolean(req.pdfText && req.pdfText.trim().length > 25);
 
-  let title = 'شرح مسألة هندسية في الميكاترونكس';
+  // Extract explicit numeric quantities with units if student wrote a numerical problem
+  const vMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:v\b|volt|فولت)/i);
+  const iMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:a\b|amp|ampere|أمبير)/i);
+  const rMatches = [...rawInput.matchAll(/(\d+(?:\.\d+)?)\s*(?:Ω|ohm|أوم)/gi)].map((m) => Number(m[1]));
+  const fMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:n\b|newton|نيوتن)/i);
+  const mMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:kg|كيلو\s*جرام|كجم)/i);
+  const distMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:m\b|meter|متر)(?!\/)/i);
+  const angleMatch = rawInput.match(/(\d+(?:\.\d+)?)\s*(?:°|deg|درجة)/i);
+
+  const isSeries = query.includes('توالي') || query.includes('series');
+  const isParallel = query.includes('توازي') || query.includes('parallel');
+  const isCircuit = query.includes('دائرة') || query.includes('circuit') || query.includes('أوم') || query.includes('ohm') || query.includes('كيرشوف') || query.includes('kvl') || query.includes('kcl') || vMatch !== null || rMatches.length > 0;
+  const isTorque = query.includes('عزم') || query.includes('torque');
+  const isNewton = query.includes('نيوتن') || query.includes('newton') || query.includes('قوة') || query.includes('force') || query.includes('تسارع') || (fMatch !== null && mMatch !== null);
+  const isPendulum = query.includes('بندول') || query.includes('pendulum');
+  const isProjectile = query.includes('مقذوف') || query.includes('projectile');
+  const isArduino = query.includes('أردوينو') || query.includes('arduino') || query.includes('متحكم') || query.includes('plc') || query.includes('حساس') || query.includes('sensor') || query.includes('pwm') || query.includes('adc');
+
+  // Image without text cannot be visually OCR'd without a server AI Vision key
+  if (hasUploadedImage && !req.text?.trim() && !hasUploadedPdf) {
+    const title = 'مطلوب مفتاح رؤية ذكية لقراءة الصورة مباشرة';
+    const notice = 'تم استلام الصورة بنجاح، ولكن خادم التشغيل الحالي لا يحتوي على مفتاح GEMINI_API_KEY أو OPENAI_API_KEY لقراءة النص والرموز من الصور آلياً. يمكنك تفعيل المفتاح أو كتابة نص المسألة وأرقامها في خانة النص بالأسفل لتحليلها وحسابها فوراً.';
+    const structuredExplanation = {
+      givenData: ['تم رفع صورة مسألة/مخطط بواسطة الطالب', 'نصوص الصورة غير مستخرجة لعدم ضبط مفتاح الرؤية (GEMINI_API_KEY / OPENAI_API_KEY) على الخادم'],
+      required: ['قراءة الصورة بدقة وعدم تخمين أي أرقام غير مرئية (التزاماً بقاعدة الدقة)'],
+      laws: ['قاعدة الدقة الهندسية: لا تخمين للأرقام أو الرموز غير المقروءة'],
+      symbolsExplanation: [{ symbol: 'OCR / Vision', meaning: 'محرك الرؤية الحاسوبية لقراءة الصور والمخططات', unit: 'API Key Required' }],
+      substitution: ['أضف مفتاح GEMINI_API_KEY أو OPENAI_API_KEY في إعدادات الخادم، أو اكتب المعطيات النصية في الحقل أعلاه.'],
+      stepByStepCalculation: ['1. تم التحقق من قاعدة الدقة الهندسية وتجنب اختراع أرقام وهمية.', '2. بمجرد إدخال المعطيات نصياً أو ضبط مفتاح AI سيتم الحل الحسابي والرسومي الكامل على السبورة.'],
+      finalResult: 'بانتظار قراءة الصورة بالرؤية أو كتابة المعطيات',
+      unit: 'التزام بقاعدة الدقة',
+      engineeringInterpretation: notice,
+      practicalApplication: 'يمكنك الآن استخدام محاكاة الدوائر أو قوانين Serway عبر كتابة السؤال نصياً (مثال: احسب تيار دائرة جهدها 24V ومقاومتها 6Ω على التوالي).',
+      commonMistakes: ['تخمين أرقام من مسألة دون قراءة واضحة يؤدي إلى نتائج هندسية خاطئة.'],
+      summary: notice,
+    };
+    return {
+      success: true,
+      isAiGenerated: false,
+      engineUsed: 'engineering_core',
+      modelUsed: 'Precision-Guard (Requires API Key for Vision OCR)',
+      title,
+      coreIdea: notice,
+      accuracyAssessment: {
+        isClear: false,
+        clarityScore: 40,
+        unclearElements: ['قراءة الصورة تتطلب تفعيل GEMINI_API_KEY أو OPENAI_API_KEY في متغيرات البيئة'],
+        notice,
+      },
+      structuredExplanation,
+      voiceScript: `أهلاً بك يا مهندس. التزاماً بقاعدة الدقة الهندسية، لا يمكننا تخمين أرقام الصورة دون محرك الرؤية الحاسوبية، لأن مفتاح الذكاء الاصطناعي غير مضبوط حالياً في الخادم. يرجى كتابة معطيات المسألة في مربع النص أو ضبط مفتاح API لحلها بالكامل.`,
+    };
+  }
+
+  let title = rawInput ? `تحليل وحل: ${rawInput.slice(0, 60)}` : 'شرح مسألة هندسية في الميكاترونكس';
   let coreIdea = 'تطبيق قوانين الميكاترونكس المتكاملة للتحليل والحساب الرياضي الدقيق.';
-  let givenData = ['المتغيرات المدخلة عبر الصورة أو النص'];
-  let required = ['إيجاد الحل الهندسي والتحقق من الاستقرار'];
-  let laws = ['قانون أوم V = I * R وقوانين كيرشوف KVL/KCL'];
+  let givenData: string[] = [];
+  let required = ['حساب القيمة الهندسية المطلوبة والتحقق من وحدة القياس'];
+  let laws: string[] = ['V = I × R', 'ΣF = m × a'];
   let symbols = [
     { symbol: 'V', meaning: 'فرق الجهد الكهربائي', unit: 'Volt (V)' },
     { symbol: 'I', meaning: 'شدة التيار الكهربائي', unit: 'Ampere (A)' },
-    { symbol: 'R', meaning: 'المقاومة المكافئة', unit: 'Ohm (Ω)' },
+    { symbol: 'R', meaning: 'المقاومة الكهربائية', unit: 'Ohm (Ω)' },
   ];
-  let substitution = ['التعويض بالقيم المستخرجة مباشرة من الدائرة'];
-  let steps = ['تحديد العقد والمسارات المغلقة', 'تطبيق معادلة حفظ الطاقة أو الشحنة', 'حل المعادلة جبرياً'];
+  let substitution: string[] = [];
+  let steps: string[] = [];
   let result = 'قيمة دقيقة محسوبة';
   let unit = 'SI Unit';
-  let interpretation = 'الحفاظ على اتزان المنظومة وتشغيل المكونات ضمن الحدود الآمنة للقدرة (Safe Operating Area).';
+  let interpretation = 'الحفاظ على اتزان المنظومة وتشغيل المكونات ضمن الحدود الآمنة.';
   let application = 'أنظمة المشغلات والروبوتات والتحكم الآلي الصناعي.';
+  let circuitAnalysis: any = undefined;
 
   if (isCircuit) {
-    title = 'تحليل الدوائر الكهربائية — قانون أوم وقوانين كيرشوف';
-    coreIdea = 'حساب الجهود والتيارات في فروع الدائرة الكهربائية والتأكد من موازنة القدرة المستهلكة مع المنتجة.';
-    laws = ['V = I * R', 'Σ V = 0 (قانون كيرشوف للجهد KVL)', 'Σ I_in = Σ I_out (قانون كيرشوف للتيار KCL)'];
-    result = 'I = V / R_eq';
-    unit = 'A (أمبير)';
-  } else if (isMechanics) {
-    title = 'الميكانيكا الهندسية — قوانين نيوتن والاتزان الميكانيكي';
-    coreIdea = 'تحليل القوى والعزوم المؤثرة على الأجسام لحساب التسارع أو ضمان الاتزان الاستاتيكي.';
-    laws = ['Σ F = m * a (قانون نيوتن الثاني)', 'Σ M = 0 (اتزان العزوم)'];
+    title = 'تحليل الدائرة الكهربائية — قانون أوم والمقاومات';
+    coreIdea = 'حساب المقاومة المكافئة وشدة التيار والقدرة المستهلكة في الدائرة بدقة عددية.';
+    let rEq: number | null = null;
+    if (rMatches.length > 0) {
+      rMatches.forEach((rVal, i) => givenData.push(`المقاومة R${i + 1} = ${rVal} Ω`));
+      if (rMatches.length === 1) {
+        rEq = rMatches[0];
+      } else if (isParallel) {
+        const invSum = rMatches.reduce((acc, r) => acc + (r > 0 ? 1 / r : 0), 0);
+        rEq = invSum > 0 ? Number((1 / invSum).toFixed(4)) : 0;
+        laws = ['1/R_eq = 1/R1 + 1/R2 + ... (التوصيل على التوازي)', 'V = I × R_eq'];
+        steps.push(`توصيل توازي: 1/R_eq = ${rMatches.map((r) => `1/${r}`).join(' + ')} ⟹ R_eq = ${rEq} Ω`);
+      } else {
+        rEq = rMatches.reduce((a, b) => a + b, 0);
+        laws = ['R_eq = R1 + R2 + ... (التوصيل على التوالي)', 'I = V / R_eq'];
+        steps.push(`جمع المقاومات على التوالي: R_eq = ${rMatches.join(' + ')} = ${rEq} Ω`);
+      }
+    }
+    const vVal = vMatch ? Number(vMatch[1]) : null;
+    const iVal = iMatch ? Number(iMatch[1]) : null;
+    if (vVal !== null) givenData.push(`فرق الجهد الكهربائي V = ${vVal} V`);
+    if (iVal !== null) givenData.push(`شدة التيار I = ${iVal} A`);
+
+    if (vVal !== null && rEq !== null && rEq > 0) {
+      const iCalc = vVal / rEq;
+      const pCalc = vVal * iCalc;
+      required = ['حساب شدة التيار المار (I) والقدرة الكهربائية (P)'];
+      substitution = [`I = V / R_eq = ${vVal} / ${rEq}`, `P = V × I = ${vVal} × ${iCalc.toFixed(3)}`];
+      steps.push(`تطبيق قانون أوم: I = ${vVal} / ${rEq} = ${iCalc.toFixed(3)} A`);
+      steps.push(`حساب القدرة المستهلكة: P = ${vVal} × ${iCalc.toFixed(3)} = ${pCalc.toFixed(2)} W`);
+      result = `I = ${iCalc.toFixed(3)} A  |  P = ${pCalc.toFixed(2)} W`;
+      unit = 'Ampere (A) / Watt (W)';
+      interpretation = `يمر تيار مستقر مقداره ${iCalc.toFixed(3)} أمبير وتستهلك الدائرة قدرة ${pCalc.toFixed(2)} واط؛ يجب اختيار مقاومات تتحمل هذه القدرة حرارياً.`;
+      circuitAnalysis = {
+        sourceType: 'DC Voltage Source',
+        components: [`مصدر ${vVal}V`, ...rMatches.map((r, i) => `R${i + 1} = ${r}Ω`)],
+        connections: isParallel ? 'توصيل على التوازي' : 'توصيل على التوالي',
+        applicableRule: 'قانون أوم وحفظ القدرة',
+      };
+    } else if (iVal !== null && rEq !== null) {
+      const vCalc = iVal * rEq;
+      required = ['حساب فرق الجهد الكلي (V)'];
+      substitution = [`V = I × R_eq = ${iVal} × ${rEq}`];
+      steps.push(`تطبيق قانون أوم: V = ${iVal} × ${rEq} = ${vCalc.toFixed(2)} V`);
+      result = `V = ${vCalc.toFixed(2)} V`;
+      unit = 'Volt (V)';
+    } else if (vVal !== null && iVal !== null && iVal > 0) {
+      const rCalc = vVal / iVal;
+      required = ['حساب المقاومة المكافئة (R)'];
+      substitution = [`R = V / I = ${vVal} / ${iVal}`];
+      steps.push(`تطبيق قانون أوم: R = ${vVal} / ${iVal} = ${rCalc.toFixed(2)} Ω`);
+      result = `R = ${rCalc.toFixed(2)} Ω`;
+      unit = 'Ohm (Ω)';
+    } else {
+      givenData.push('تطبيق تحليل أوم وكيرشوف العام حسب معطيات السؤال النصي');
+      laws = ['V = I × R', 'Σ V = 0 (KVL)', 'Σ I_in = Σ I_out (KCL)'];
+      steps = ['تحديد اتجاه التيارات المفترضة في الحلقات', 'تطبيق معادلات كيرشوف حول المسارات المغلقة', 'حل المعادلات جبرياً لاستخراج الجهود والتيارات'];
+      result = 'I = V / R_eq';
+      unit = 'A (أمبير)';
+    }
+  } else if (isTorque) {
+    title = 'حساب العزم الدوراني (Torque) في الأذرع الروبوتية والمحركات';
+    coreIdea = 'العزم الدوراني هو حاصل الضرب الاتجاهي بين ذراع القوة والقوة المؤثرة.';
+    laws = ['τ = r × F × sin(θ)'];
+    symbols = [
+      { symbol: 'τ', meaning: 'العزم الدوراني (Torque)', unit: 'N·m' },
+      { symbol: 'r', meaning: 'طول الذراع العمودي', unit: 'm' },
+      { symbol: 'F', meaning: 'القوة المؤثرة', unit: 'N' },
+      { symbol: 'θ', meaning: 'الزاوية بين الذراع والقوة', unit: 'Degrees' },
+    ];
+    if (fMatch && distMatch) {
+      const F = Number(fMatch[1]);
+      const r = Number(distMatch[1]);
+      const thetaDeg = angleMatch ? Number(angleMatch[1]) : 90;
+      const torqueVal = r * F * Math.sin((thetaDeg * Math.PI) / 180);
+      givenData = [`القوة F = ${F} N`, `طول الذراع r = ${r} m`, `الزاوية θ = ${thetaDeg}°`];
+      required = ['حساب العزم الدوراني τ'];
+      substitution = [`τ = ${r} × ${F} × sin(${thetaDeg}°)`];
+      steps = [`تحويل الزاوية إلى الراديان وحساب sin(${thetaDeg}°) = ${Math.sin((thetaDeg * Math.PI) / 180).toFixed(4)}`, `الضرب: τ = ${torqueVal.toFixed(3)} N·m`];
+      result = `τ = ${torqueVal.toFixed(2)} N·m`;
+      unit = 'N·m (نيوتن·متر)';
+    } else {
+      givenData = ['تحليل العزوم الدورانية لمفصل ميكانيكي'];
+      steps = ['تحديد محور الدوران والمسافة العمودية r', 'حساب المركبة العمودية للقوة F·sin(θ)', 'إيجاد العزم الكلي بالنيوتن·متر'];
+      result = 'τ = r · F · sin(θ)';
+      unit = 'N·m';
+    }
+    application = 'اختيار محركات السيرفو والستيبر لمفاصل الذراع الروبوتي الصناعي.';
+  } else if (isNewton || isProjectile || isPendulum) {
+    title = isPendulum
+      ? 'تحليل حركة البندول البسيط والتوافقية (Serway)'
+      : isProjectile
+      ? 'تحليل حركة المقذوفات في بعدين (Serway Ch.4)'
+      : 'الميكانيكا الهندسية — قانون نيوتن الثاني ومخطط الجسم الحر';
+    coreIdea = 'تحليل محصلة القوى المؤثرة على الكتلة وتحديد التسارع والاتزان وفق مراجع Serway.';
+    laws = isPendulum
+      ? ['T = 2π √(L / g)', 'ω = √(g / L)']
+      : isProjectile
+      ? ['v_x = v₀ cos(θ)', 'v_y = v₀ sin(θ) - g·t', 'R = v₀² sin(2θ) / g']
+      : ['ΣF = m × a', 'W = m × g'];
     symbols = [
       { symbol: 'F', meaning: 'محصلة القوى', unit: 'Newton (N)' },
       { symbol: 'm', meaning: 'كتلة الجسم', unit: 'Kilogram (kg)' },
-      { symbol: 'a', meaning: 'عجلة التسارع', unit: 'm/s²' },
+      { symbol: 'a', meaning: 'التسارع الخطي', unit: 'm/s²' },
     ];
-    result = 'a = Σ F / m';
-    unit = 'm/s²';
-    application = 'حساب عزم محركات الروبوت واختيار مشغلات المفاصل الميكانيكية المناسبة.';
+    if (fMatch && mMatch && Number(mMatch[1]) > 0) {
+      const F = Number(fMatch[1]);
+      const m = Number(mMatch[1]);
+      const a = F / m;
+      givenData = [`القوة F = ${F} N`, `الكتلة m = ${m} kg`];
+      required = ['حساب عجلة التسارع a'];
+      substitution = [`a = ${F} / ${m}`];
+      steps = [`تطبيق قانون نيوتن الثاني ΣF = m·a`, `القسمة: a = ${F} / ${m} = ${a.toFixed(3)} m/s²`];
+      result = `a = ${a.toFixed(2)} m/s²`;
+      unit = 'm/s²';
+    } else {
+      givenData = [req.text ? `معطيات السؤال: ${req.text.slice(0, 120)}` : 'المتغيرات الحركية المذكورة في المسألة'];
+      steps = ['رسم مخطط الجسم الحر (Free Body Diagram) وتحديد المحاور X و Y', 'تحليل القوى إلى مركبات أفقية ورأسية', 'تطبيق معادلة نيوتن الثاني لإيجاد التسارع'];
+      result = 'ΣF = m · a';
+      unit = 'm/s² / N';
+    }
+    application = 'تصميم أنظمة الاتزان والمقذوفات الآلية والتحكم بالمركبات غير المأهولة.';
   } else if (isArduino) {
     title = 'أنظمة التحكم والمتحكمات الدقيقة (Arduino & PLC)';
-    coreIdea = 'قراءة الإشارات من الحساسات ومعالجتها خوارزمياً للتحكم بالمشغلات والمحركات.';
-    laws = ['ADC Resolution: V_in = (ADC_value / 1023) * 5.0V', 'PWM Duty Cycle: (Value / 255) * 100%'];
+    coreIdea = 'استقبال إشارات الحساسات عبر ADC ومعالجتها لإنتاج إشارات تحكم PWM للمحركات.';
+    givenData = [req.text ? `الاستفسار: ${req.text.slice(0, 140)}` : 'معطيات نظام التحكم والبرمجة'];
+    laws = ['V_in = (ADC_val / 1023) × 5.0 V', 'Duty Cycle (%) = (PWM / 255) × 100%'];
     symbols = [
-      { symbol: 'ADC', meaning: 'قيمة المحول التناظري الرقمي', unit: '0 - 1023' },
-      { symbol: 'PWM', meaning: 'تعديل عرض النبضة للتحكم بالسرعة', unit: '0 - 255' },
+      { symbol: 'ADC', meaning: 'قراءة المحول التناظري الرقمي (10-bit)', unit: '0 - 1023' },
+      { symbol: 'PWM', meaning: 'إشارة تعديل عرض النبضة (8-bit)', unit: '0 - 255' },
     ];
-    result = 'منظومة تحكم مستقرة';
-    unit = 'Digital/Analog Values';
+    steps = ['قراءة الجهد التناظري من الحساس عبر دالة analogRead', 'تحويل القيمة الرقمية إلى وحدة فيزيائية (حرارة/مسافة/زاوية)', 'توليد إشارة PWM مناسبة لضبط سرعة المحرك عبر analogWrite'];
+    result = 'استجابة تحكم رقمية دقيقة';
+    unit = 'Bit / Duty Cycle %';
+  } else {
+    givenData = [req.text ? `النص المدخل: ${req.text.slice(0, 160)}` : 'بيانات المسألة الهندسية'];
+    steps = [
+      'استخراج المعطيات الفيزيائية وتوحيد وحدات القياس وفق النظام الدولي SI.',
+      'تحديد القانون الحاكم للظاهرة الكهربائية أو الميكانيكية.',
+      'التعويض الرياضي المنظم واستخراج النتيجة مع التحقق من منطقيتها.',
+    ];
+  }
+
+  if (givenData.length === 0) {
+    givenData = [req.text ? `نص السؤال: ${req.text.slice(0, 150)}` : 'معطيات النظام الهندسي'];
+  }
+  if (substitution.length === 0) {
+    substitution = ['التعويض بالمتغيرات في القانون الهندسي مع الحفاظ على تجانس الوحدات.'];
   }
 
   const structuredExplanation = {
@@ -852,22 +1188,25 @@ function generateEngineeringCoreExplanation(req: DoctorExplainRequest): DoctorEx
     finalResult: result,
     unit,
     engineeringInterpretation: interpretation,
+    ...(circuitAnalysis ? { circuitAnalysis } : {}),
     practicalApplication: application,
-    commonMistakes: ['نسيان تحويل الوحدات (مثل التحويل من mA إلى A أو من cm إلى m) قبل البدء بالحساب.'],
-    summary: 'الدقة في كتابة المعطيات وتطبيق القانون المناسب هي أساس نجاح أي مهندس ميكاترونكس.',
+    commonMistakes: ['نسيان تحويل الوحدات (مثل mA إلى A أو cm إلى m) قبل البدء بالتعويض الحسابي.'],
+    summary: `خلاصة الحل: ${result} — ${interpretation}`,
   };
 
   return {
     success: true,
     isAiGenerated: false,
     engineUsed: 'engineering_core',
-    modelUsed: 'Mechatronics-RuleEngine-v2.0',
+    modelUsed: 'Mechatronics-Solver-Engine (Local + Equations)',
     title,
     coreIdea,
     accuracyAssessment: {
       isClear: true,
-      clarityScore: 92,
-      notice: 'تم إجراء التحليل الهندسي المعتمد وفق مناهج الميكاترونكس الرسمية ومرجع Serway.',
+      clarityScore: 90,
+      notice: hasUploadedPdf
+        ? 'تمت قراءة محتوى ملف PDF المرفوع وتحليله هندسياً.'
+        : 'تم تحليل السؤال وحله عبر محرك المعادلات المحلي (لحل أي صورة أو مرجع PDF متشعب بدقة الذكاء الاصطناعي الكاملة أضف GEMINI_API_KEY أو OPENAI_API_KEY في متغيرات البيئة).',
     },
     structuredExplanation,
     voiceScript: generateDefaultVoiceScript(title, structuredExplanation),

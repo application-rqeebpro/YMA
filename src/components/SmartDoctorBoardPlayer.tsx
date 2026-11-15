@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { SpecialistDoctor, DoctorLessonScene, SmartDoctorGeneratedLesson } from '../data/smartDoctorData';
 import { AnimeDoctorAvatar } from './AnimeDoctorAvatar';
 import { SmartBoardDiagram } from './SmartBoardDiagram';
-import { cleanArabicSpokenScript, getBestMaleArabicVoice, configureMaleArabicUtterance } from '../utils/arabicVoiceCleaner';
+import { playDoctorVoice, stopDoctorVoice } from '../utils/speechPlayer';
 import { 
   Play, 
   Pause, 
@@ -87,41 +87,31 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
   const currentScene = lesson.scenes[currentSceneIdx] || lesson.scenes[0];
 
   // ==========================================================
-  // ARABIC TEXT TO SPEECH (Web Speech Synthesis Engine)
+  // ARABIC TEXT TO SPEECH (Neural TTS + Glitch-Free Chunked Fallback)
   // ==========================================================
   const speakText = (rawText: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
+    stopDoctorVoice();
 
-    if (isMuted) {
+    if (isMuted || !rawText) {
       setIsSpeaking(false);
       return;
     }
 
-    // Configure deep natural male Arabic professor voice
-    const utterance = configureMaleArabicUtterance(rawText, playbackSpeed);
-
-    utterance.onstart = () => {
-      setIsSpeaking(true);
-    };
-
-    utterance.onend = () => {
-      setIsSpeaking(false);
-      // Auto-advance if playing and not last scene
-      if (isPlaying && currentSceneIdx < lesson.scenes.length - 1) {
-        setTimeout(() => {
-          setCurrentSceneIdx((prev) => prev + 1);
-        }, 1200 / playbackSpeed);
-      } else if (currentSceneIdx === lesson.scenes.length - 1) {
-        setIsPlaying(false);
-      }
-    };
-
-    utterance.onerror = () => {
-      setIsSpeaking(false);
-    };
-
-    window.speechSynthesis.speak(utterance);
+    playDoctorVoice(rawText, {
+      speedMultiplier: playbackSpeed,
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => {
+        setIsSpeaking(false);
+        if (isPlaying && currentSceneIdx < lesson.scenes.length - 1) {
+          setTimeout(() => {
+            setCurrentSceneIdx((prev) => prev + 1);
+          }, 1100 / playbackSpeed);
+        } else if (currentSceneIdx === lesson.scenes.length - 1) {
+          setIsPlaying(false);
+        }
+      },
+      onError: () => setIsSpeaking(false),
+    });
   };
 
   // Trigger speech when scene changes or play/pause toggles
@@ -130,12 +120,12 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
       const speechScript = currentScene.doctorPronouncedWords || currentScene.doctorSpokenScript;
       speakText(speechScript);
     } else {
-      window.speechSynthesis?.cancel();
+      stopDoctorVoice();
       setIsSpeaking(false);
     }
 
     return () => {
-      window.speechSynthesis?.cancel();
+      stopDoctorVoice();
     };
   }, [currentSceneIdx, isPlaying, isMuted, playbackSpeed]);
 
@@ -165,7 +155,6 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
   };
 
   const handleReplayScene = () => {
-    window.speechSynthesis?.cancel();
     const speechScript = currentScene.doctorPronouncedWords || currentScene.doctorSpokenScript;
     speakText(speechScript);
   };
@@ -201,12 +190,12 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
       font: 'font-mono',
     },
     whiteboard_academic: {
-      bg: 'bg-[#f8fafc] text-[#0f172a]',
+      bg: 'whiteboard-grid-bg text-[#0f172a]',
       border: 'border-[#cbd5e1]',
       frame: 'border-[#94a3b8] bg-[#e2e8f0]',
       chalkText: 'text-[#0f172a]',
-      chalkYellow: 'text-[#d97706]',
-      chalkBlue: 'text-[#0284c7]',
+      chalkYellow: 'text-[#b45309]',
+      chalkBlue: 'text-[#0369a1]',
       font: 'font-sans',
     },
     blueprint_cyan: {
@@ -219,6 +208,9 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
       font: 'font-mono',
     },
   }[activeBoardTheme];
+
+  const isLightBoard = activeBoardTheme === 'whiteboard_academic';
+  const cardSurface = isLightBoard ? 'bg-white/95 border-slate-300 text-slate-900 shadow-xs' : 'bg-black/30 border-current/20';
 
   // Save lesson handler
   const handleSaveToggle = () => {
@@ -400,9 +392,9 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
                 {currentScene.boardContent.bullets.map((bullet, idx) => (
                   <div
                     key={idx}
-                    className={`flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed p-2.5 rounded-xl transition-all duration-300 ${
+                    className={`flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed p-2.5 rounded-xl transition-all duration-300 animate-fade-in ${
                       idx === 0
-                        ? 'bg-black/20 border border-current/20 shadow-xs'
+                        ? `${cardSurface} border shadow-xs`
                         : 'opacity-90'
                     }`}
                   >
@@ -416,15 +408,15 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
 
               {/* LaTeX Formula with glowing chalk border */}
               {currentScene.boardContent.latexFormula && (
-                <div className="p-3.5 sm:p-5 rounded-2xl bg-black/40 border-2 border-amber-400/50 shadow-inner space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-amber-300">
+                <div className={`p-3.5 sm:p-5 rounded-2xl border-2 shadow-inner space-y-2 ${isLightBoard ? 'bg-amber-50 border-amber-400 text-slate-900' : 'bg-black/40 border-amber-400/50'}`}>
+                  <div className={`flex items-center justify-between text-xs font-bold ${isLightBoard ? 'text-amber-800' : 'text-amber-300'}`}>
                     <span className="flex items-center gap-1.5">
-                      <Scale className="w-4 h-4 text-amber-400" />
+                      <Scale className="w-4 h-4 text-amber-500" />
                       <span>القانون والمعادلة الرياضية:</span>
                     </span>
                     <span className="text-[10px] opacity-75">انتبه للوحدات SI</span>
                   </div>
-                  <div className="text-center font-mono text-xl sm:text-3xl font-black text-amber-200 py-1" dir="ltr">
+                  <div className={`text-center font-mono text-xl sm:text-3xl font-black py-1 ${isLightBoard ? 'text-slate-900' : 'text-amber-200'}`} dir="ltr">
                     {currentScene.boardContent.latexFormula}
                   </div>
                 </div>
@@ -434,10 +426,10 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
               {currentScene.boardContent.formulaBreakdown && currentScene.boardContent.formulaBreakdown.length > 0 && (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                   {currentScene.boardContent.formulaBreakdown.map((item, idx) => (
-                    <div key={idx} className="p-2 rounded-xl bg-black/30 border border-current/20 space-y-0.5">
+                    <div key={idx} className={`p-2 rounded-xl border space-y-0.5 ${cardSurface}`}>
                       <div className="flex items-center justify-between font-mono font-bold">
-                        <span className="text-amber-300 text-sm">{item.symbol}</span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-current/20">{item.unit}</span>
+                        <span className={`text-sm ${isLightBoard ? 'text-blue-700' : 'text-amber-300'}`}>{item.symbol}</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-current/15">{item.unit}</span>
                       </div>
                       <p className="text-[11px] font-bold">{item.name}</p>
                       <p className="text-[10px] opacity-75 truncate">{item.description}</p>
@@ -448,13 +440,13 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
 
               {/* Step-by-Step Numerical Calculation */}
               {currentScene.boardContent.stepByStepCalc && (
-                <div className="p-3 sm:p-4 rounded-2xl bg-black/30 border border-current/20 space-y-2 text-xs">
-                  <span className="font-bold text-amber-300 block">خطوات الحل الرياضي خطوة بخطوة:</span>
+                <div className={`p-3 sm:p-4 rounded-2xl border space-y-2 text-xs ${cardSurface}`}>
+                  <span className={`font-bold block ${isLightBoard ? 'text-blue-800' : 'text-amber-300'}`}>خطوات الحل الرياضي خطوة بخطوة:</span>
                   <div className="space-y-1.5">
                     {currentScene.boardContent.stepByStepCalc.map((step, idx) => (
-                      <div key={idx} className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 p-2 rounded-lg bg-black/20">
+                      <div key={idx} className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 p-2 rounded-lg ${isLightBoard ? 'bg-slate-100' : 'bg-black/20'}`}>
                         <span className="font-bold">{step.stepNumber}. {step.stepText}</span>
-                        <span className="font-mono text-amber-300 font-bold bg-black/40 px-2 py-0.5 rounded" dir="ltr">
+                        <span className={`font-mono font-bold px-2 py-0.5 rounded ${isLightBoard ? 'bg-blue-100 text-blue-900' : 'text-amber-300 bg-black/40'}`} dir="ltr">
                           {step.mathExpression}
                         </span>
                       </div>
@@ -465,7 +457,7 @@ export const SmartDoctorBoardPlayer: React.FC<SmartDoctorBoardPlayerProps> = ({
 
               {/* Interactive Diagram / Simulation */}
               {currentScene.boardContent.diagramType && (
-                <SmartBoardDiagram type={currentScene.boardContent.diagramType} />
+                <SmartBoardDiagram type={currentScene.boardContent.diagramType} isWhiteboard={isLightBoard} />
               )}
 
               {/* Warning or Pro-Tip Box */}

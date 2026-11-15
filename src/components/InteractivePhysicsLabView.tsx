@@ -39,66 +39,115 @@ interface InteractivePhysicsLabViewProps {
   onAskDoctorAboutTopic?: (topic: string) => void;
 }
 
+const DEFAULT_PHYSICS_LAB_STATE = {
+  activeExp: 'projectile' as PhysicsExperimentId,
+  simSpeed: 1.0,
+  showVectors: true,
+  showTrail: true,
+  gravity: 9.8,
+  gravityPreset: 'earth' as 'earth' | 'moon' | 'mars' | 'zero',
+  projVelocity: 20,
+  projAngle: 45,
+  projHeight: 1.0,
+  projAirRes: 0.02,
+  projMass: 1.0,
+  pendLength: 1.8,
+  pendMass: 1.2,
+  pendInitAngle: 35,
+  pendDamping: 0.05,
+  planeAngle: 30,
+  planeMass: 2.0,
+  planeMuStatic: 0.45,
+  planeMuKinetic: 0.25,
+  circRadius: 1.5,
+  circOmega: 2.5,
+  circMass: 1.0,
+  colMass1: 1.0,
+  colMass2: 2.0,
+  colV1: 5.0,
+  colV2: -2.0,
+  colRestitution: 0.9,
+};
+
+function readLocalPhysicsLabState(storageKey: string): Partial<typeof DEFAULT_PHYSICS_LAB_STATE> & { updatedAt?: number } {
+  try {
+    const raw = localStorage.getItem(storageKey) || localStorage.getItem('mct_physics_lab_state_guest');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export const InteractivePhysicsLabView: React.FC<InteractivePhysicsLabViewProps> = ({
   student,
   onBackToDashboard,
   onAskDoctorAboutTopic,
 }) => {
+  const storageKey = `mct_physics_lab_state_${student?.id && !student.id.startsWith('guest-') ? student.id : 'guest'}`;
+  const initialSaved = useMemo(() => readLocalPhysicsLabState(storageKey), [storageKey]);
+
   // Active Experiment Tab
-  const [activeExp, setActiveExp] = useState<PhysicsExperimentId>('projectile');
+  const [activeExp, setActiveExp] = useState<PhysicsExperimentId>(initialSaved.activeExp || DEFAULT_PHYSICS_LAB_STATE.activeExp);
 
   // Simulation Running State
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [simSpeed, setSimSpeed] = useState<number>(1.0); // 0.25, 0.5, 1, 2
-  const [showVectors, setShowVectors] = useState<boolean>(true);
-  const [showTrail, setShowTrail] = useState<boolean>(true);
+  const [simSpeed, setSimSpeed] = useState<number>(initialSaved.simSpeed ?? DEFAULT_PHYSICS_LAB_STATE.simSpeed);
+  const [showVectors, setShowVectors] = useState<boolean>(initialSaved.showVectors ?? DEFAULT_PHYSICS_LAB_STATE.showVectors);
+  const [showTrail, setShowTrail] = useState<boolean>(initialSaved.showTrail ?? DEFAULT_PHYSICS_LAB_STATE.showTrail);
   const [isControlsCollapsed, setIsControlsCollapsed] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [saveBadgeText, setSaveBadgeText] = useState<string>(
+    initialSaved.updatedAt ? 'تمت استعادة متغيراتك السابقة ✓' : 'حفظ تلقائي مفعل ✓'
+  );
 
   // Common Environment Gravity Presets (m/s^2)
-  const [gravity, setGravity] = useState<number>(9.8);
-  const [gravityPreset, setGravityPreset] = useState<'earth' | 'moon' | 'mars' | 'zero'>('earth');
+  const [gravity, setGravity] = useState<number>(initialSaved.gravity ?? DEFAULT_PHYSICS_LAB_STATE.gravity);
+  const [gravityPreset, setGravityPreset] = useState<'earth' | 'moon' | 'mars' | 'zero'>(
+    initialSaved.gravityPreset || DEFAULT_PHYSICS_LAB_STATE.gravityPreset
+  );
 
   // ---------------------------------------------------------------------------
   // 1. Experiment 1: Projectile Motion Parameters
   // ---------------------------------------------------------------------------
-  const [projVelocity, setProjVelocity] = useState<number>(20); // m/s
-  const [projAngle, setProjAngle] = useState<number>(45); // degrees
-  const [projHeight, setProjHeight] = useState<number>(1.0); // m initial height
-  const [projAirRes, setProjAirRes] = useState<number>(0.02); // drag coefficient
-  const [projMass, setProjMass] = useState<number>(1.0); // kg
+  const [projVelocity, setProjVelocity] = useState<number>(initialSaved.projVelocity ?? DEFAULT_PHYSICS_LAB_STATE.projVelocity);
+  const [projAngle, setProjAngle] = useState<number>(initialSaved.projAngle ?? DEFAULT_PHYSICS_LAB_STATE.projAngle);
+  const [projHeight, setProjHeight] = useState<number>(initialSaved.projHeight ?? DEFAULT_PHYSICS_LAB_STATE.projHeight);
+  const [projAirRes, setProjAirRes] = useState<number>(initialSaved.projAirRes ?? DEFAULT_PHYSICS_LAB_STATE.projAirRes);
+  const [projMass, setProjMass] = useState<number>(initialSaved.projMass ?? DEFAULT_PHYSICS_LAB_STATE.projMass);
 
   // ---------------------------------------------------------------------------
   // 2. Experiment 2: Harmonic Pendulum Parameters
   // ---------------------------------------------------------------------------
-  const [pendLength, setPendLength] = useState<number>(1.8); // m
-  const [pendMass, setPendMass] = useState<number>(1.2); // kg
-  const [pendInitAngle, setPendInitAngle] = useState<number>(35); // deg
-  const [pendDamping, setPendDamping] = useState<number>(0.05); // damping
+  const [pendLength, setPendLength] = useState<number>(initialSaved.pendLength ?? DEFAULT_PHYSICS_LAB_STATE.pendLength);
+  const [pendMass, setPendMass] = useState<number>(initialSaved.pendMass ?? DEFAULT_PHYSICS_LAB_STATE.pendMass);
+  const [pendInitAngle, setPendInitAngle] = useState<number>(initialSaved.pendInitAngle ?? DEFAULT_PHYSICS_LAB_STATE.pendInitAngle);
+  const [pendDamping, setPendDamping] = useState<number>(initialSaved.pendDamping ?? DEFAULT_PHYSICS_LAB_STATE.pendDamping);
 
   // ---------------------------------------------------------------------------
   // 3. Experiment 3: Inclined Plane Parameters
   // ---------------------------------------------------------------------------
-  const [planeAngle, setPlaneAngle] = useState<number>(30); // deg
-  const [planeMass, setPlaneMass] = useState<number>(2.0); // kg
-  const [planeMuStatic, setPlaneMuStatic] = useState<number>(0.45); // static friction
-  const [planeMuKinetic, setPlaneMuKinetic] = useState<number>(0.25); // kinetic friction
+  const [planeAngle, setPlaneAngle] = useState<number>(initialSaved.planeAngle ?? DEFAULT_PHYSICS_LAB_STATE.planeAngle);
+  const [planeMass, setPlaneMass] = useState<number>(initialSaved.planeMass ?? DEFAULT_PHYSICS_LAB_STATE.planeMass);
+  const [planeMuStatic, setPlaneMuStatic] = useState<number>(initialSaved.planeMuStatic ?? DEFAULT_PHYSICS_LAB_STATE.planeMuStatic);
+  const [planeMuKinetic, setPlaneMuKinetic] = useState<number>(initialSaved.planeMuKinetic ?? DEFAULT_PHYSICS_LAB_STATE.planeMuKinetic);
 
   // ---------------------------------------------------------------------------
   // 4. Experiment 4: Circular Motion Parameters
   // ---------------------------------------------------------------------------
-  const [circRadius, setCircRadius] = useState<number>(1.5); // m
-  const [circOmega, setCircOmega] = useState<number>(2.5); // rad/s
-  const [circMass, setCircMass] = useState<number>(1.0); // kg
+  const [circRadius, setCircRadius] = useState<number>(initialSaved.circRadius ?? DEFAULT_PHYSICS_LAB_STATE.circRadius);
+  const [circOmega, setCircOmega] = useState<number>(initialSaved.circOmega ?? DEFAULT_PHYSICS_LAB_STATE.circOmega);
+  const [circMass, setCircMass] = useState<number>(initialSaved.circMass ?? DEFAULT_PHYSICS_LAB_STATE.circMass);
 
   // ---------------------------------------------------------------------------
   // 5. Experiment 5: Collision Parameters
   // ---------------------------------------------------------------------------
-  const [colMass1, setColMass1] = useState<number>(1.0); // kg
-  const [colMass2, setColMass2] = useState<number>(2.0); // kg
-  const [colV1, setColV1] = useState<number>(5.0); // m/s
-  const [colV2, setColV2] = useState<number>(-2.0); // m/s
-  const [colRestitution, setColRestitution] = useState<number>(0.9); // e (elasticity)
+  const [colMass1, setColMass1] = useState<number>(initialSaved.colMass1 ?? DEFAULT_PHYSICS_LAB_STATE.colMass1);
+  const [colMass2, setColMass2] = useState<number>(initialSaved.colMass2 ?? DEFAULT_PHYSICS_LAB_STATE.colMass2);
+  const [colV1, setColV1] = useState<number>(initialSaved.colV1 ?? DEFAULT_PHYSICS_LAB_STATE.colV1);
+  const [colV2, setColV2] = useState<number>(initialSaved.colV2 ?? DEFAULT_PHYSICS_LAB_STATE.colV2);
+  const [colRestitution, setColRestitution] = useState<number>(initialSaved.colRestitution ?? DEFAULT_PHYSICS_LAB_STATE.colRestitution);
 
   // Live Telemetry Readouts
   const [telemetry, setTelemetry] = useState<{
@@ -189,6 +238,167 @@ export const InteractivePhysicsLabView: React.FC<InteractivePhysicsLabViewProps>
     simStateRef.current.speed = simSpeed;
     simStateRef.current.gravity = gravity;
   }, [isPlaying, simSpeed, gravity]);
+
+  // Helper to apply a persisted lab snapshot
+  const applyLabStateSnapshot = (snap: Partial<typeof DEFAULT_PHYSICS_LAB_STATE>) => {
+    if (snap.activeExp) setActiveExp(snap.activeExp);
+    if (typeof snap.simSpeed === 'number') setSimSpeed(snap.simSpeed);
+    if (typeof snap.showVectors === 'boolean') setShowVectors(snap.showVectors);
+    if (typeof snap.showTrail === 'boolean') setShowTrail(snap.showTrail);
+    if (typeof snap.gravity === 'number') setGravity(snap.gravity);
+    if (snap.gravityPreset) setGravityPreset(snap.gravityPreset);
+    if (typeof snap.projVelocity === 'number') setProjVelocity(snap.projVelocity);
+    if (typeof snap.projAngle === 'number') setProjAngle(snap.projAngle);
+    if (typeof snap.projHeight === 'number') setProjHeight(snap.projHeight);
+    if (typeof snap.projAirRes === 'number') setProjAirRes(snap.projAirRes);
+    if (typeof snap.projMass === 'number') setProjMass(snap.projMass);
+    if (typeof snap.pendLength === 'number') setPendLength(snap.pendLength);
+    if (typeof snap.pendMass === 'number') setPendMass(snap.pendMass);
+    if (typeof snap.pendInitAngle === 'number') setPendInitAngle(snap.pendInitAngle);
+    if (typeof snap.pendDamping === 'number') setPendDamping(snap.pendDamping);
+    if (typeof snap.planeAngle === 'number') setPlaneAngle(snap.planeAngle);
+    if (typeof snap.planeMass === 'number') setPlaneMass(snap.planeMass);
+    if (typeof snap.planeMuStatic === 'number') setPlaneMuStatic(snap.planeMuStatic);
+    if (typeof snap.planeMuKinetic === 'number') setPlaneMuKinetic(snap.planeMuKinetic);
+    if (typeof snap.circRadius === 'number') setCircRadius(snap.circRadius);
+    if (typeof snap.circOmega === 'number') setCircOmega(snap.circOmega);
+    if (typeof snap.circMass === 'number') setCircMass(snap.circMass);
+    if (typeof snap.colMass1 === 'number') setColMass1(snap.colMass1);
+    if (typeof snap.colMass2 === 'number') setColMass2(snap.colMass2);
+    if (typeof snap.colV1 === 'number') setColV1(snap.colV1);
+    if (typeof snap.colV2 === 'number') setColV2(snap.colV2);
+    if (typeof snap.colRestitution === 'number') setColRestitution(snap.colRestitution);
+  };
+
+  // Current snapshot ref for instant unmount / beforeunload flush
+  const latestLabStateRef = useRef<any>(null);
+  latestLabStateRef.current = {
+    activeExp,
+    simSpeed,
+    showVectors,
+    showTrail,
+    gravity,
+    gravityPreset,
+    projVelocity,
+    projAngle,
+    projHeight,
+    projAirRes,
+    projMass,
+    pendLength,
+    pendMass,
+    pendInitAngle,
+    pendDamping,
+    planeAngle,
+    planeMass,
+    planeMuStatic,
+    planeMuKinetic,
+    circRadius,
+    circOmega,
+    circMass,
+    colMass1,
+    colMass2,
+    colV1,
+    colV2,
+    colRestitution,
+    updatedAt: Date.now(),
+  };
+
+  // Hydrate newer state from backend (/api/student/progress) on mount if logged in
+  useEffect(() => {
+    const token = localStorage.getItem('mct_auth_token');
+    if (!token || !student?.id || student.id.startsWith('guest-')) return;
+
+    let cancelled = false;
+    fetch('/api/student/progress', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const serverSnap = data?.progress?.simulatorSettings?.physics_lab_v1;
+        if (serverSnap && typeof serverSnap === 'object') {
+          const localSnap = readLocalPhysicsLabState(storageKey);
+          if (!localSnap.updatedAt || (serverSnap.updatedAt && serverSnap.updatedAt > localSnap.updatedAt)) {
+            applyLabStateSnapshot(serverSnap);
+            localStorage.setItem(storageKey, JSON.stringify(serverSnap));
+            setSaveBadgeText('تمت مزامنة متغيراتك من السحابة ✓');
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [student?.id, storageKey]);
+
+  // Auto-persist every variable change (debounced 400ms to backend + instant localStorage)
+  const isFirstRenderRef = useRef(true);
+  useEffect(() => {
+    const payload = latestLabStateRef.current;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+      localStorage.setItem('mct_physics_lab_state_guest', JSON.stringify(payload));
+    } catch {}
+
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+
+    setSaveBadgeText('جاري الحفظ...');
+    const timer = setTimeout(() => {
+      setSaveBadgeText('تم حفظ المتغيرات تلقائياً ✓');
+      const token = localStorage.getItem('mct_auth_token');
+      if (token && student?.id && !student.id.startsWith('guest-')) {
+        fetch('/api/student/progress', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            studentId: student.id,
+            simulatorSetting: {
+              key: 'physics_lab_v1',
+              value: latestLabStateRef.current,
+            },
+          }),
+        }).catch(() => {});
+      }
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeExp, simSpeed, showVectors, showTrail, gravity, gravityPreset,
+    projVelocity, projAngle, projHeight, projAirRes, projMass,
+    pendLength, pendMass, pendInitAngle, pendDamping,
+    planeAngle, planeMass, planeMuStatic, planeMuKinetic,
+    circRadius, circOmega, circMass,
+    colMass1, colMass2, colV1, colV2, colRestitution,
+    storageKey, student?.id,
+  ]);
+
+  // Flush save immediately on unmount or tab close
+  useEffect(() => {
+    const flushSave = () => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(latestLabStateRef.current));
+      } catch {}
+    };
+    window.addEventListener('beforeunload', flushSave);
+    return () => {
+      window.removeEventListener('beforeunload', flushSave);
+      flushSave();
+    };
+  }, [storageKey]);
+
+  // Restore Factory Defaults Handler
+  const handleRestoreDefaults = () => {
+    applyLabStateSnapshot(DEFAULT_PHYSICS_LAB_STATE);
+    setSaveBadgeText('تمت استعادة القيم الافتراضية ✓');
+    setTimeout(() => resetSimulation(), 50);
+  };
 
   // Handle Gravity Preset Select
   const handleSelectGravityPreset = (preset: 'earth' | 'moon' | 'mars' | 'zero') => {
@@ -1321,10 +1531,18 @@ export const InteractivePhysicsLabView: React.FC<InteractivePhysicsLabViewProps>
               <button
                 onClick={resetSimulation}
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 active:scale-95"
-                title="إعادة ضبط التجربة من البداية"
+                title="إعادة تشغيل الحركة الحالية من البداية"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>إعادة التجربة</span>
+              </button>
+
+              <button
+                onClick={handleRestoreDefaults}
+                className="px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-rose-900/60 border border-slate-700 text-slate-300 hover:text-rose-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1 active:scale-95"
+                title="إعادة كافة المتغيرات إلى القيم الافتراضية"
+              >
+                <span>استعادة الافتراضي</span>
               </button>
             </div>
 
@@ -1344,14 +1562,19 @@ export const InteractivePhysicsLabView: React.FC<InteractivePhysicsLabViewProps>
               ))}
             </div>
 
-            {/* Application in Mechatronics Badge */}
-            <div className="text-[11px] text-slate-400 font-bold hidden md:flex items-center gap-1.5">
-              <span className="text-amber-400">⚡ تطبيق ميكاترونكس:</span>
-              {activeExp === 'projectile' && 'حساب مسار المشغلات والمقذوفات الروبوتية'}
-              {activeExp === 'pendulum' && 'أنظمة الاتزان الذاتي وروبوتات Segway والملاحة'}
-              {activeExp === 'inclined-plane' && 'عزم محركات الدفع وتماسك الإطارات على المنحدرات'}
-              {activeExp === 'circular' && 'عزم دوران مفاصل الذراع الروبوتي ومراوح الدرون'}
-              {activeExp === 'collision' && 'مصدات الأمان وحساسات الاصطدام الميكانيكية'}
+            {/* Auto-Save Status + Mechatronics Application */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                {saveBadgeText}
+              </span>
+              <div className="text-[11px] text-slate-400 font-bold hidden lg:flex items-center gap-1.5">
+                <span className="text-amber-400">⚡ تطبيق:</span>
+                {activeExp === 'projectile' && 'مسار المشغلات الروبوتية'}
+                {activeExp === 'pendulum' && 'أنظمة الاتزان الذاتي'}
+                {activeExp === 'inclined-plane' && 'تماسك الإطارات على المنحدرات'}
+                {activeExp === 'circular' && 'مفاصل الذراع ومراوح الدرون'}
+                {activeExp === 'collision' && 'مصدات الأمان الميكانيكية'}
+              </div>
             </div>
           </div>
 

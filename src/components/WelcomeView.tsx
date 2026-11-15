@@ -261,8 +261,16 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
   onOpenAiModal,
   subjects = [],
 }) => {
-  const isPending = Boolean(student && (!student.isActivated || student.subscriptionStatus === 'pending'));
-  const isExpired = Boolean(student && (student.isExpired || (student.remainingDays !== undefined && student.remainingDays <= 0)));
+  const isTrial = Boolean(student && student.isTrial);
+  const isExpired = Boolean(
+    student &&
+      (student.isExpired ||
+        student.subscriptionStatus === 'expired' ||
+        (isTrial
+          ? student.remainingHours !== undefined && student.remainingHours <= 0
+          : student.remainingDays !== undefined && student.remainingDays <= 0))
+  );
+  const isPending = Boolean(student && !isExpired && (!student.isActivated || student.subscriptionStatus === 'pending'));
 
   return (
     <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-10 sm:space-y-12" dir="rtl">
@@ -279,7 +287,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
         {student && (
           <div className="relative z-10 w-full max-w-xl mx-auto text-center space-y-3 mb-6 animate-fade-in">
             <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/25 text-xs sm:text-sm font-bold text-white shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className={`w-2 h-2 rounded-full ${isExpired ? 'bg-rose-400' : 'bg-emerald-400 animate-pulse'}`} />
               <span>مرحباً بك يا مهندس {student.name} 🎓</span>
             </div>
             <h1 className="text-xl sm:text-3xl font-black text-white tracking-tight drop-shadow-sm">
@@ -288,20 +296,33 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             <p className="text-xs sm:text-sm text-blue-100 font-medium max-w-md mx-auto">
               بوابتك الهندسية المتكاملة — اختر أي خدمة أدناه للمتابعة فوراً بدون تعقيد
             </p>
-            <div className="inline-block pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <span className={`px-3 py-1 rounded-full text-xs font-black shadow-xs ${
-                isPending
-                  ? 'bg-amber-400 text-slate-950'
-                  : isExpired
+                isExpired
                   ? 'bg-rose-500 text-white'
+                  : isTrial && !isPending
+                  ? 'bg-amber-400 text-slate-950'
+                  : isPending
+                  ? 'bg-sky-100 text-slate-900'
                   : 'bg-emerald-500 text-white'
               }`}>
-                {isPending
-                  ? 'الحساب بانتظار تأكيد التفعيل ⏳'
-                  : isExpired
-                  ? 'انتهى الاشتراك — يرجى التجديد ⚠️'
+                {isExpired
+                  ? '⚠️ انتهت التجربة المجانية / الاشتراك — يرجى الاشتراك أو إدخال الكود'
+                  : isTrial && !isPending
+                  ? `⏳ تجربة مجانية نشطة — متبقي ${student.remainingHours ?? 24} ساعة`
+                  : isPending
+                  ? '🎁 تجربة مجانية (24 ساعة) جاهزة عند فتح أي خدمة'
                   : `اشتراك نشط ✨ متبقي ${student.remainingDays ?? 30} يوم`}
               </span>
+              {onOpenActivation && (isExpired || isTrial || isPending) && (
+                <button
+                  type="button"
+                  onClick={onOpenActivation}
+                  className="px-3 py-1 rounded-full text-xs font-black bg-white/20 hover:bg-white/30 text-white border border-white/35 cursor-pointer transition-all"
+                >
+                  تفعيل الاشتراك 🔑
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -479,7 +500,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
 
           {/* Card 8: المحاكاة الهندسية */}
           <button
-            onClick={onOpenLab || onOpenArduino || onExploreAsGuest}
+            onClick={onOpenArduino || onOpenLab || onExploreAsGuest}
             className="relative rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md transition-all hover:scale-[1.02] cursor-pointer group"
           >
             <JoystickIcon className="w-12 h-12 shrink-0 group-hover:scale-110 transition-transform" />

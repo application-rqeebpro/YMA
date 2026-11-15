@@ -4,11 +4,13 @@ import { Zap, Play, RotateCcw, Sliders } from 'lucide-react';
 interface SmartBoardDiagramProps {
   type: 'circuit' | 'vectors' | 'robot_arm' | 'sensor_sonar' | 'chart' | 'free_body';
   isInteractive?: boolean;
+  isWhiteboard?: boolean;
 }
 
 export const SmartBoardDiagram: React.FC<SmartBoardDiagramProps> = ({
   type,
   isInteractive = true,
+  isWhiteboard = false,
 }) => {
   // Interactive parameters
   // Circuit:
@@ -41,21 +43,27 @@ export const SmartBoardDiagram: React.FC<SmartBoardDiagramProps> = ({
   const flightTimeUs = Math.round((targetDist * 2 * 10000) / 340); // microsec
 
   return (
-    <div className="rounded-2xl bg-black/40 border border-emerald-500/30 p-3 sm:p-4 text-emerald-300 font-mono text-xs space-y-3">
+    <div
+      className={`rounded-2xl p-3 sm:p-4 font-mono text-xs space-y-3 border ${
+        isWhiteboard
+          ? 'bg-white border-slate-300 text-slate-800 shadow-xs'
+          : 'bg-slate-950/90 border-emerald-500/30 text-emerald-300'
+      }`}
+    >
       {/* 1. OHM'S LAW ELECTRIC CIRCUIT */}
       {type === 'circuit' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between border-b border-emerald-500/20 pb-1.5 text-[11px]">
-            <span className="font-bold text-white flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-amber-400" />
+          <div className={`flex items-center justify-between pb-1.5 text-[11px] border-b ${isWhiteboard ? 'border-slate-200' : 'border-emerald-500/20'}`}>
+            <span className={`font-bold flex items-center gap-1.5 ${isWhiteboard ? 'text-slate-900' : 'text-white'}`}>
+              <Zap className="w-3.5 h-3.5 text-amber-500" />
               <span>مخطط الدائرة الكهربائية وقانون أوم (V = I × R)</span>
             </span>
-            <span className="text-amber-300 font-bold">
+            <span className={`font-bold ${isWhiteboard ? 'text-blue-700' : 'text-amber-300'}`}>
               I = {current} A • P = {power} W
             </span>
           </div>
 
-          <svg viewBox="0 0 320 180" className="w-full h-36 sm:h-44 bg-slate-950/80 rounded-xl border border-slate-800">
+          <svg viewBox="0 0 320 180" className="w-full h-36 sm:h-44 bg-slate-950 rounded-xl border border-slate-800">
             {/* Battery / DC Voltage source */}
             <circle cx="50" cy="90" r="22" fill="#0f172a" stroke="#3b82f6" strokeWidth="2" />
             <text x="50" y="85" fill="#38bdf8" fontSize="11" fontWeight="bold" textAnchor="middle">+</text>

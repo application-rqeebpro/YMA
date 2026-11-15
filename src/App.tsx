@@ -54,6 +54,12 @@ export default function App() {
   // Platform User Guide Modal State
   const [isPlatformGuideOpen, setIsPlatformGuideOpen] = useState(false);
 
+  // Inline Trial / Subscription Notice Banner (replaces window.alert)
+  const [trialPromptBanner, setTrialPromptBanner] = useState<{
+    type: 'info' | 'warning';
+    message: string;
+  } | null>(null);
+
   // Temporary staging data for registration
   const [regData, setRegData] = useState<{
     name: string;
@@ -258,28 +264,224 @@ export default function App() {
   const handleActivationSuccess = (activatedStudent: StudentProfile) => {
     setStudent(activatedStudent);
     localStorage.setItem('mct_student', JSON.stringify(activatedStudent));
+    setTrialPromptBanner({
+      type: 'info',
+      message: 'تم تفعيل اشتراكك بنجاح! استمتع بجميع خدمات أكاديمية الميكاترونكس اليمنية-YMA.',
+    });
     setOnboardingStep('dashboard');
     setActiveTab('dashboard');
   };
 
-  const handleExploreAsGuest = () => {
-    const guestProfile: StudentProfile = {
-      id: 'guest-' + Date.now(),
-      name: 'طالب زائر (تجربة مجانية)',
-      phone: '770000000',
-      university: 'الجامعة الإماراتية الدولية – صنعاء',
-      studyLevel: 'السنة الأولى',
-      major: 'هندسة الميكاترونكس',
-      role: 'student',
-      isActivated: true,
-      isExpired: false,
-      remainingDays: 7,
-      completedLessons: [],
-      quizScores: {},
+  const getGuestTrialState = () => {
+    const raw = localStorage.getItem('mct_guest_trial_started_at');
+    if (!raw) {
+      return { started: false, expired: false, hoursLeft: 24, startedAt: 0 };
+    }
+    const startedAt = Number(raw);
+    if (!startedAt || Number.isNaN(startedAt)) {
+      return { started: false, expired: false, hoursLeft: 24, startedAt: 0 };
+    }
+    const expiresAt = startedAt + 24 * 60 * 60 * 1000;
+    const diffMs = expiresAt - Date.now();
+    const expired = diffMs <= 0;
+    const hoursLeft = expired ? 0 : Math.max(1, Math.ceil(diffMs / (60 * 60 * 1000)));
+    return { started: true, expired, hoursLeft, startedAt };
+  };
+
+  const buildGuestProfile = (activateNow: boolean): { profile: StudentProfile; expired: boolean; justStarted: boolean } => {
+    let state = getGuestTrialState();
+    let justStarted = false;
+
+    if (state.started && state.expired) {
+      return {
+        expired: true,
+        justStarted: false,
+        profile: {
+          id: 'guest-trial',
+          name: 'طالب زائر',
+          phone: '770000000',
+          university: 'الجامعة الإماراتية الدولية – صنعاء',
+          studyLevel: 'السنة الأولى',
+          major: 'هندسة الميكاترونكس',
+          role: 'student',
+          isActivated: false,
+          isExpired: true,
+          isTrial: true,
+          subscriptionStatus: 'expired',
+          remainingDays: 0,
+          remainingHours: 0,
+          completedLessons: [],
+          quizScores: {},
+        },
+      };
+    }
+
+    if (activateNow && !state.started) {
+      const now = Date.now();
+      localStorage.setItem('mct_guest_trial_started_at', String(now));
+      state = { started: true, expired: false, hoursLeft: 24, startedAt: now };
+      justStarted = true;
+    }
+
+    const isActive = state.started && !state.expired;
+    return {
+      expired: false,
+      justStarted,
+      profile: {
+        id: 'guest-trial',
+        name: 'طالب زائر (تجربة مجانية)',
+        phone: '770000000',
+        university: 'الجامعة الإماراتية الدولية – صنعاء',
+        studyLevel: 'السنة الأولى',
+        major: 'هندسة الميكاترونكس',
+        role: 'student',
+        isActivated: isActive,
+        isExpired: false,
+        isTrial: true,
+        subscriptionStatus: isActive ? 'active' : 'pending',
+        trialStartedAt: state.started ? new Date(state.startedAt).toISOString() : undefined,
+        trialExpiresAt: state.started ? new Date(state.startedAt + 24 * 3600 * 1000).toISOString() : undefined,
+        remainingDays: isActive ? 1 : 0,
+        remainingHours: state.hoursLeft,
+        completedLessons: [],
+        quizScores: {},
+      },
     };
-    setStudent(guestProfile);
+  };
+
+  // Start or verify the 24-hour free trial ONLY when a service is actually used
+  const ensureServiceAccess = async (onAllowed: () => void) => {
+    // 1. Visitor (no student loaded yet) -> Guest trial flow
+    if (!student || student.id.startsWith('guest-')) {
+      const { profile, expired, justStarted } = buildGuestTrialStateUpdate();
+      setStudent(profile);
+      if (expired) {
+        setTrialPromptBanner({
+          type: 'warning',
+          message: 'انتهت فترة التجربة المجانية (24 ساعة). يرجى اختيار خطة الاشتراك أو إدخال كود التفعيل للمتابعة.',
+        });
+        setOnboardingStep('plans');
+        return;
+      }
+      if (justStarted) {
+        setTrialPromptBanner({
+          type: 'info',
+          message: '🎁 تم بدء تجربتك المجانية لمدة 24 ساعة الآن! يمكنك استخدام جميع خدمات الأكاديمية.',
+        });
+      }
+      setOnboardingStep('dashboard');
+      onAllowed();
+      return;
+    }
+
+    // Helper defined inline above won't hoist if const; let's use buildGuestProfile(true) directly below
+    // 2. Registered Student
+    const isAdmin = student.role === 'admin';
+    if (isAdmin) {
+      onAllowed();
+      return;
+    }
+
+    const endMs = student.subscriptionEndDate
+      ? new Date(student.subscriptionEndDate).getTime()
+      : student.trialExpiresAt
+      ? new Date(student.trialExpiresAt).getTime()
+      : null;
+    const locallyExpired = Boolean(
+      student.isExpired ||
+        student.subscriptionStatus === 'expired' ||
+        (endMs !== null && endMs <= Date.now())
+    );
+
+    if (student.isActivated && !locallyExpired) {
+      onAllowed();
+      return;
+    }
+
+    const token = localStorage.getItem('mct_auth_token');
+    if (!token) {
+      setTrialPromptBanner({
+        type: 'warning',
+        message: 'يرجى تسجيل الدخول أو اختيار باقة الاشتراك للمتابعة.',
+      });
+      setOnboardingStep('plans');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/student/start-trial', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json();
+
+      if (res.ok && data.student) {
+        setStudent(data.student);
+        localStorage.setItem('mct_student', JSON.stringify(data.student));
+        if (data.trialActivated) {
+          setTrialPromptBanner({
+            type: 'info',
+            message: data.message || '🎁 تم تفعيل تجربتك المجانية لمدة 24 ساعة الآن عند أول استخدام للخدمات!',
+          });
+        }
+        setOnboardingStep('dashboard');
+        onAllowed();
+      } else {
+        setStudent((prev) =>
+          prev
+            ? {
+                ...prev,
+                isActivated: false,
+                isExpired: true,
+                subscriptionStatus: 'expired',
+                remainingDays: 0,
+                remainingHours: 0,
+              }
+            : prev
+        );
+        setTrialPromptBanner({
+          type: 'warning',
+          message:
+            data.error ||
+            'انتهت فترة التجربة المجانية (24 ساعة). يرجى الاشتراك أو إدخال كود التفعيل للمتابعة.',
+        });
+        setOnboardingStep('plans');
+      }
+    } catch {
+      setTrialPromptBanner({
+        type: 'warning',
+        message: 'تعذر التحقق من حالة التجربة المجانية من الخادم. يرجى المحاولة مرة أخرى.',
+      });
+    }
+  };
+
+  function buildGuestTrialStateUpdate() {
+    return buildGuestProfile(true);
+  }
+
+  const handleExploreAsGuest = (targetTab?: TabType) => {
+    const activateNow = Boolean(targetTab && targetTab !== 'dashboard');
+    const { profile, expired, justStarted } = buildGuestProfile(activateNow);
+    setStudent(profile);
+    if (expired) {
+      setTrialPromptBanner({
+        type: 'warning',
+        message: 'انتهت فترة التجربة المجانية (24 ساعة). يرجى اختيار خطة الاشتراك أو إدخال كود التفعيل للمتابعة.',
+      });
+      setOnboardingStep('plans');
+      return;
+    }
+    if (justStarted) {
+      setTrialPromptBanner({
+        type: 'info',
+        message: '🎁 تم بدء تجربتك المجانية لمدة 24 ساعة الآن! استمتع بجميع خدمات الأكاديمية.',
+      });
+    }
     setOnboardingStep('dashboard');
-    setActiveTab('dashboard');
+    setActiveTab(targetTab || 'dashboard');
   };
 
   const handleLogout = () => {
@@ -287,6 +489,7 @@ export default function App() {
       setStudent(null);
       localStorage.removeItem('mct_auth_token');
       localStorage.removeItem('mct_student');
+      setTrialPromptBanner(null);
       setOnboardingStep('welcome');
       setSelectedSubjectId(null);
       setSelectedLessonId(null);
@@ -295,12 +498,10 @@ export default function App() {
   };
 
   const handleOpenAiWithTopic = (topic: string) => {
-    if (!student || !student.isActivated) {
-      alert('ميزة المساعد الذكي متاحة للمشتركين بعد تفعيل الحساب.');
-      return;
-    }
-    setAiInitialTopic(topic);
-    setIsAiModalOpen(true);
+    ensureServiceAccess(() => {
+      setAiInitialTopic(topic);
+      setIsAiModalOpen(true);
+    });
   };
 
   const handleMarkLessonComplete = async (lessonId: string, quizScore?: number) => {
@@ -355,80 +556,79 @@ export default function App() {
         darkMode={darkMode}
         onToggleDarkMode={handleToggleDarkMode}
         onOpenAdmin={() => setIsAdminOpen(true)}
-        onOpenAiModal={() => {
-          if (!student || !student.isActivated) {
-            alert('يرجى تفعيل اشتراكك لاستخدام مساعد الذكاء الاصطناعي.');
-            return;
-          }
-          setAiInitialTopic('');
-          setIsAiModalOpen(true);
-        }}
-        onOpenExplainLesson={() => {
-          if (!student || !student.isActivated) {
-            alert('يرجى تفعيل اشتراكك للوصول إلى ميزة اشرح لي درس اليوم.');
-            return;
-          }
-          setActiveTab('explain');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenAssignments={() => {
-          setActiveTab('assignments');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenArduino={() => {
-          setActiveTab('arduino');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenLab={() => {
-          setActiveTab('lab');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenCalculator={() => {
-          setActiveTab('calculator');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenLearningPath={() => {
-          setActiveTab('learning-path');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenReferences={() => {
-          setActiveTab('references');
-          setSelectedLessonId(null);
-          setSelectedExplainedLesson(null);
-        }}
-        onOpenVideos={() => {
-          if (student) {
+        onOpenAiModal={() => handleOpenAiWithTopic('')}
+        onOpenExplainLesson={() =>
+          ensureServiceAccess(() => {
+            setSmartDoctorMode('explain');
+            setActiveTab('explain');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenAssignments={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('assignments');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenArduino={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('arduino');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenLab={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('physics-lab');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenCalculator={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('calculator');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenLearningPath={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('learning-path');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenReferences={() =>
+          ensureServiceAccess(() => {
+            setActiveTab('references');
+            setSelectedLessonId(null);
+            setSelectedExplainedLesson(null);
+          })
+        }
+        onOpenVideos={() =>
+          ensureServiceAccess(() => {
             setActiveTab('videos');
             setSelectedLessonId(null);
             setSelectedExplainedLesson(null);
-          } else {
-            setOnboardingStep('videos');
-          }
-        }}
-        onOpenSmartDoctor={() => {
-          if (student) {
+          })
+        }
+        onOpenSmartDoctor={() =>
+          ensureServiceAccess(() => {
+            setSmartDoctorMode('explain');
             setActiveTab('smart-doctor');
             setSelectedLessonId(null);
             setSelectedExplainedLesson(null);
-          } else {
-            setOnboardingStep('smart-doctor');
-          }
-        }}
-        onOpenDailyChallenge={() => {
-          if (student) {
+          })
+        }
+        onOpenDailyChallenge={() =>
+          ensureServiceAccess(() => {
             setActiveTab('daily-challenge');
             setSelectedLessonId(null);
             setSelectedExplainedLesson(null);
-          } else {
-            setOnboardingStep('daily-challenge');
-          }
-        }}
+          })
+        }
         onOpenLogin={handleOpenLogin}
         onOpenRegister={handleStartRegistration}
         onOpenActivation={() => setOnboardingStep('code')}
@@ -450,6 +650,38 @@ export default function App() {
 
       {/* Main Container Area */}
       <main className={`flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 ${student ? 'pb-24 md:pb-8' : 'pb-8'}`}>
+
+        {/* Inline Free Trial / Subscription Notice Banner */}
+        {trialPromptBanner && (
+          <div
+            className={`mb-5 rounded-2xl px-4 py-3 border flex items-center justify-between gap-3 text-xs sm:text-sm font-bold animate-fade-in ${
+              trialPromptBanner.type === 'warning'
+                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                : 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+            }`}
+            dir="rtl"
+          >
+            <span>{trialPromptBanner.message}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {trialPromptBanner.type === 'warning' && (
+                <button
+                  type="button"
+                  onClick={() => setOnboardingStep('code')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
+                >
+                  إدخال كود التفعيل 🔑
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTrialPromptBanner(null)}
+                className="px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
         
         {/* Session Verification Loader */}
         {isVerifyingSession ? (
@@ -467,40 +699,35 @@ export default function App() {
                 onLogin={handleOpenLogin}
                 onOpenActivation={() => setOnboardingStep('code')}
                 onOpenAdmin={() => setIsAdminOpen(true)}
-                onOpenVideos={() => setOnboardingStep('videos')}
-                onOpenSmartDoctor={() => setOnboardingStep('smart-doctor')}
-                onExploreAsGuest={handleExploreAsGuest}
+                onOpenVideos={() => ensureServiceAccess(() => setActiveTab('videos'))}
+                onOpenSmartDoctor={() =>
+                  ensureServiceAccess(() => {
+                    setSmartDoctorMode('explain');
+                    setActiveTab('smart-doctor');
+                  })
+                }
+                onExploreAsGuest={() => handleExploreAsGuest()}
                 onOpenGuide={() => setIsPlatformGuideOpen(true)}
-                onOpenExplainLesson={() => {
-                  setSmartDoctorMode('explain');
-                  setOnboardingStep('smart-doctor');
-                }}
-                onOpenCalculator={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('calculator'), 100);
-                }}
-                onOpenArduino={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('arduino'), 100);
-                }}
-                onOpenLab={() => setOnboardingStep('physics-lab')}
-                onOpenPhysicsLab={() => setOnboardingStep('physics-lab')}
-                onOpenReferences={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('references'), 100);
-                }}
-                onOpenSubjects={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('dashboard'), 100);
-                }}
-                onOpenDailyChallenge={() => {
-                  setSmartDoctorMode('solve-exam');
-                  setOnboardingStep('smart-doctor');
-                }}
-                onOpenProgress={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('learning-path'), 100);
-                }}
+                onOpenExplainLesson={() =>
+                  ensureServiceAccess(() => {
+                    setSmartDoctorMode('explain');
+                    setActiveTab('explain');
+                  })
+                }
+                onOpenCalculator={() => ensureServiceAccess(() => setActiveTab('calculator'))}
+                onOpenArduino={() => ensureServiceAccess(() => setActiveTab('arduino'))}
+                onOpenLab={() => ensureServiceAccess(() => setActiveTab('physics-lab'))}
+                onOpenPhysicsLab={() => ensureServiceAccess(() => setActiveTab('physics-lab'))}
+                onOpenReferences={() => ensureServiceAccess(() => setActiveTab('references'))}
+                onOpenSubjects={() => ensureServiceAccess(() => setActiveTab('subjects'))}
+                onOpenDailyChallenge={() =>
+                  ensureServiceAccess(() => {
+                    setSmartDoctorMode('solve-exam');
+                    setActiveTab('smart-doctor');
+                  })
+                }
+                onOpenProgress={() => ensureServiceAccess(() => setActiveTab('learning-path'))}
+                onOpenAiModal={() => handleOpenAiWithTopic('')}
                 subjects={subjects}
                 monthlyPriceUSD={monthlyPriceUSD}
                 yearlyPriceUSD={yearlyPriceUSD}
@@ -510,10 +737,7 @@ export default function App() {
               <ExplanationVideosView
                 onBack={() => setOnboardingStep('welcome')}
                 onOpenAiWithTopic={(topic) => handleOpenAiWithTopic(topic)}
-                onOpenSerwayReference={() => {
-                  handleExploreAsGuest();
-                  setTimeout(() => setActiveTab('references'), 100);
-                }}
+                onOpenSerwayReference={() => ensureServiceAccess(() => setActiveTab('references'))}
               />
             )}
             {onboardingStep === 'smart-doctor' && (
@@ -528,10 +752,12 @@ export default function App() {
               <InteractivePhysicsLabView
                 student={null}
                 onBackToDashboard={() => setOnboardingStep('welcome')}
-                onAskDoctorAboutTopic={() => {
-                  setSmartDoctorMode('explain');
-                  setOnboardingStep('smart-doctor');
-                }}
+                onAskDoctorAboutTopic={() =>
+                  ensureServiceAccess(() => {
+                    setSmartDoctorMode('explain');
+                    setActiveTab('smart-doctor');
+                  })
+                }
               />
             )}
 
@@ -557,7 +783,9 @@ export default function App() {
                 monthlyPriceUSD={monthlyPriceUSD}
                 yearlyPriceUSD={yearlyPriceUSD}
                 onSelectPlan={handleSelectPlan}
-                onBack={() => setOnboardingStep('registration')}
+                onOpenCode={() => setOnboardingStep('code')}
+                backLabel="العودة للرئيسية"
+                onBack={() => setOnboardingStep('welcome')}
               />
             )}
 
@@ -582,8 +810,36 @@ export default function App() {
           </div>
         ) : student ? (
           <div>
-            {/* Direct Activation Code Entry Screen (if requested by student) */}
-            {onboardingStep === 'code' ? (
+            {/* Direct Subscription Plans / Payment / Activation Code Screens (for trial-expired or activating students) */}
+            {onboardingStep === 'plans' ? (
+              <SubscriptionView
+                monthlyPriceUSD={monthlyPriceUSD}
+                yearlyPriceUSD={yearlyPriceUSD}
+                onSelectPlan={handleSelectPlan}
+                onOpenCode={() => setOnboardingStep('code')}
+                backLabel="العودة إلى الرئيسية"
+                onBack={() => setOnboardingStep('dashboard')}
+              />
+            ) : onboardingStep === 'payment' ? (
+              <PaymentInstructionsView
+                studentData={
+                  regData.name
+                    ? regData
+                    : {
+                        name: student.name,
+                        phone: student.phone,
+                        university: student.university,
+                        studyLevel: student.studyLevel,
+                        major: student.major,
+                        email: student.email,
+                      }
+                }
+                selectedPlan={selectedPlan}
+                whatsappNumber={whatsappNumber}
+                onProceedToCodeEntry={() => setOnboardingStep('code')}
+                onBack={() => setOnboardingStep('plans')}
+              />
+            ) : onboardingStep === 'code' ? (
               <ActivationCodeView
                 onActivationSuccess={handleActivationSuccess}
                 onBack={() => setOnboardingStep('dashboard')}
@@ -624,65 +880,87 @@ export default function App() {
                     onOpenProfile={() => setIsProfileModalOpen(true)}
                     onOpenActivation={() => setOnboardingStep('code')}
                     onOpenAdmin={() => setIsAdminOpen(true)}
-                    onOpenVideos={() => {
-                      setActiveTab('videos');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenSmartDoctor={() => {
-                      setSmartDoctorMode('explain');
-                      setActiveTab('smart-doctor');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onExploreAsGuest={handleExploreAsGuest}
+                    onOpenVideos={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('videos');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenSmartDoctor={() =>
+                      ensureServiceAccess(() => {
+                        setSmartDoctorMode('explain');
+                        setActiveTab('smart-doctor');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onExploreAsGuest={() => handleExploreAsGuest()}
                     onOpenGuide={() => setIsPlatformGuideOpen(true)}
-                    onOpenExplainLesson={() => {
-                      setSmartDoctorMode('explain');
-                      setActiveTab('smart-doctor');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenCalculator={() => {
-                      setActiveTab('calculator');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenArduino={() => {
-                      setActiveTab('arduino');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenLab={() => {
-                      setActiveTab('physics-lab');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenPhysicsLab={() => {
-                      setActiveTab('physics-lab');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenReferences={() => {
-                      setActiveTab('references');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenSubjects={(track) => {
-                      setActiveTab('subjects');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenDailyChallenge={() => {
-                      setActiveTab('daily-challenge');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
-                    onOpenProgress={() => {
-                      setActiveTab('learning-path');
-                      setSelectedLessonId(null);
-                      setSelectedExplainedLesson(null);
-                    }}
+                    onOpenExplainLesson={() =>
+                      ensureServiceAccess(() => {
+                        setSmartDoctorMode('explain');
+                        setActiveTab('explain');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenCalculator={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('calculator');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenArduino={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('arduino');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenLab={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('physics-lab');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenPhysicsLab={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('physics-lab');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenReferences={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('references');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenSubjects={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('subjects');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenDailyChallenge={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('daily-challenge');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
+                    onOpenProgress={() =>
+                      ensureServiceAccess(() => {
+                        setActiveTab('learning-path');
+                        setSelectedLessonId(null);
+                        setSelectedExplainedLesson(null);
+                      })
+                    }
                     onOpenAiModal={() => handleOpenAiWithTopic('')}
                     subjects={subjects}
                     monthlyPriceUSD={monthlyPriceUSD}
@@ -909,18 +1187,24 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Navigation Bar (Visible only inside sub-tools for quick access) */}
-      {student && activeTab !== 'dashboard' && (
+      {student && onboardingStep === 'dashboard' && activeTab !== 'dashboard' && (
         <BottomNav
           activeTab={activeTab}
           onSelectTab={(tab) => {
             if (tab === 'ai') {
               handleOpenAiWithTopic('');
-            } else {
-              setActiveTab(tab);
+            } else if (tab === 'dashboard') {
+              setActiveTab('dashboard');
               setSelectedLessonId(null);
-              if (tab !== 'explain') {
-                setSelectedExplainedLesson(null);
-              }
+              setSelectedExplainedLesson(null);
+            } else {
+              ensureServiceAccess(() => {
+                setActiveTab(tab);
+                setSelectedLessonId(null);
+                if (tab !== 'explain') {
+                  setSelectedExplainedLesson(null);
+                }
+              });
             }
           }}
         />

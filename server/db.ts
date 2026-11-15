@@ -38,7 +38,9 @@ export interface DBSubscription {
   expiryDate: string;
   createdAt: string;
   activatedAt?: string;
-  activationMethod?: 'admin_direct' | 'activation_code' | 'whatsapp' | 'manual';
+  trialStartedAt?: string;
+  trialExpiresAt?: string;
+  activationMethod?: 'admin_direct' | 'activation_code' | 'whatsapp' | 'manual' | 'free_trial';
   notes?: string;
 }
 
@@ -1470,15 +1472,17 @@ export const db = {
     const data = getDB();
     data.activationCodes.unshift(...newCodes);
     saveDB(data);
-    for (const codeRecord of newCodes) {
-      this.createActivationCode(codeRecord);
+    if (neonPool && newCodes.length > 0) {
+      batchSeedRelationalCodes(newCodes).catch((e) => console.warn('[DB] Batch code SQL sync error:', e));
     }
     return newCodes;
   },
-  updateActivationCode(code: string, updates: Partial<DBActivationCode>): DBActivationCode | null {
+  updateActivationCode(codeOrId: string, updates: Partial<DBActivationCode>): DBActivationCode | null {
     const data = getDB();
-    const clean = code.trim().toUpperCase();
-    const idx = data.activationCodes.findIndex((c) => c.code.trim().toUpperCase() === clean);
+    const clean = (codeOrId || '').trim().toUpperCase();
+    const idx = data.activationCodes.findIndex(
+      (c) => (c.code && c.code.trim().toUpperCase() === clean) || c.id === codeOrId
+    );
     if (idx === -1) return null;
     data.activationCodes[idx] = { ...data.activationCodes[idx], ...updates };
     saveDB(data);
@@ -1487,12 +1491,21 @@ export const db = {
       neonPool.query(
         `UPDATE mct_activation_codes
          SET is_used = $1, status = $2, phone = $3, student_name = $4, student_id = $5,
-             activated_at = $6, times_used = $7, used_by_students = $8
-         WHERE UPPER(code) = $9;`,
+             activated_at = $6, times_used = $7, used_by_students = $8, is_active = $9, expires_at = $10
+         WHERE UPPER(code) = $11 OR id = $12;`,
         [
-          Boolean(c.isUsed), c.status || (c.isUsed ? 'used' : 'unused'), c.phone || null,
-          c.studentName || null, c.studentId || null, c.activatedAt || null,
-          c.timesUsed || 1, JSON.stringify(c.usedByStudents || []), clean
+          Boolean(c.isUsed),
+          c.status || (c.isUsed ? 'used' : 'unused'),
+          c.phone || null,
+          c.studentName || null,
+          c.studentId || null,
+          c.activatedAt || null,
+          c.timesUsed ?? 0,
+          JSON.stringify(c.usedByStudents || []),
+          Boolean(c.isActive !== false),
+          c.expiresAt || null,
+          c.code.trim().toUpperCase(),
+          c.id,
         ]
       ).catch((e) => console.warn('[DB] Code direct update error:', e));
     }

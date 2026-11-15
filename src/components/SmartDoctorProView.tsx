@@ -35,7 +35,14 @@ import {
   AlertCircle 
 } from 'lucide-react';
 import { StudentProfile } from '../types';
-import { configureMaleArabicUtterance } from '../utils/arabicVoiceCleaner';
+import {
+  playDoctorVoice,
+  pauseDoctorVoice,
+  resumeDoctorVoice,
+  stopDoctorVoice,
+  VoiceEngineMode,
+} from '../utils/speechPlayer';
+import { AnimatedWhiteboardPlayer } from './AnimatedWhiteboardPlayer';
 
 interface SmartDoctorProViewProps {
   student: StudentProfile | null;
@@ -84,8 +91,11 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   const [explainImages, setExplainImages] = useState<string[]>([]);
   const [explainPdfName, setExplainPdfName] = useState<string>('');
   const [explainPdfText, setExplainPdfText] = useState<string>('');
+  const [explainPdfData, setExplainPdfData] = useState<string>('');
   const [isExplaining, setIsExplaining] = useState(false);
   const [explainResult, setExplainResult] = useState<any>(null);
+  const [showAnimatedBoard, setShowAnimatedBoard] = useState(true);
+  const [inlineError, setInlineError] = useState<string>('');
 
   // ---------------------------------------------------------------------------
   // 2. "حل ورقة الأسئلة" State (Up to 30 Questions)
@@ -93,6 +103,7 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   const [examImages, setExamImages] = useState<string[]>([]);
   const [examPdfName, setExamPdfName] = useState('');
   const [examPdfText, setExamPdfText] = useState('');
+  const [examPdfData, setExamPdfData] = useState('');
   const [examRawText, setExamRawText] = useState('');
   const [isSolvingExam, setIsSolvingExam] = useState(false);
   const [examProgressStep, setExamProgressStep] = useState<string>('');
@@ -101,6 +112,7 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
     solvedCount: number;
     needsReviewCount: number;
     overallClarityNotice?: string;
+    engineUsed?: string;
     questions: SolvedQuestion[];
     tableSummary: any[];
     lectureVoiceScript: string;
@@ -113,9 +125,9 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [isAudioPaused, setIsAudioPaused] = useState(false);
   const [currentAudioText, setCurrentAudioText] = useState('');
+  const [voiceEngineMode, setVoiceEngineMode] = useState<VoiceEngineMode | null>(null);
   const [activeQuestionAudioIdx, setActiveQuestionAudioIdx] = useState<number>(0);
   const [speechPlayMode, setSpeechPlayMode] = useState<'full' | 'single' | 'wrong_only'>('full');
-  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // ---------------------------------------------------------------------------
   // 4. "اسأل الدكتور" State
@@ -137,91 +149,45 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   // ===========================================================================
 
   const stopAudio = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
+    stopDoctorVoice();
     setIsPlayingAudio(false);
     setIsAudioPaused(false);
   };
 
   const pauseAudio = () => {
-    if (audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
-      setIsAudioPaused(true);
-      setIsPlayingAudio(false);
-    } else if (window.speechSynthesis && window.speechSynthesis.speaking) {
-      window.speechSynthesis.pause();
-      setIsAudioPaused(true);
-      setIsPlayingAudio(false);
-    }
+    pauseDoctorVoice();
+    setIsAudioPaused(true);
+    setIsPlayingAudio(false);
   };
 
   const resumeAudio = () => {
-    if (audioRef.current && audioRef.current.paused && audioRef.current.currentTime > 0) {
-      audioRef.current.play();
-      setIsAudioPaused(false);
-      setIsPlayingAudio(true);
-    } else if (window.speechSynthesis && window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-      setIsAudioPaused(false);
-      setIsPlayingAudio(true);
-    } else if (currentAudioText) {
-      playTextSpeech(currentAudioText);
-    }
+    resumeDoctorVoice();
+    setIsAudioPaused(false);
+    setIsPlayingAudio(true);
   };
 
   const playTextSpeech = async (text: string, directAudioBase64?: string) => {
-    stopAudio();
     if (!text && !directAudioBase64) return;
-
     setCurrentAudioText(text);
+    setInlineError('');
 
-    // 1. If we have pre-rendered backend audio
-    if (directAudioBase64) {
-      try {
-        if (!audioRef.current) {
-          audioRef.current = new Audio();
-        }
-        audioRef.current.src = directAudioBase64;
-        audioRef.current.onended = () => {
-          setIsPlayingAudio(false);
-          setIsAudioPaused(false);
-        };
-        audioRef.current.play();
+    await playDoctorVoice(text, {
+      directAudioBase64,
+      onStart: (mode) => {
+        setVoiceEngineMode(mode);
         setIsPlayingAudio(true);
         setIsAudioPaused(false);
-        return;
-      } catch (e) {
-        console.warn('Audio play failed, falling back to speech synthesis', e);
-      }
-    }
-
-    // 2. High-fidelity Classical Arabic Male Voice via Web Speech Synthesis
-    if ('speechSynthesis' in window) {
-      try {
-        const cleanUtterance = configureMaleArabicUtterance(text);
-        cleanUtterance.onend = () => {
-          setIsPlayingAudio(false);
-          setIsAudioPaused(false);
-        };
-        cleanUtterance.onerror = () => {
-          setIsPlayingAudio(false);
-          setIsAudioPaused(false);
-        };
-        setIsPlayingAudio(true);
-        setIsAudioPaused(false);
-        window.speechSynthesis.speak(cleanUtterance);
-      } catch (err) {
-        console.warn('Speech synthesis error:', err);
+      },
+      onEnd: () => {
         setIsPlayingAudio(false);
-      }
-    } else {
-      alert('متصفحك لا يدعم تحويل النص إلى صوت حالياً.');
-    }
+        setIsAudioPaused(false);
+      },
+      onError: (msg) => {
+        setIsPlayingAudio(false);
+        setIsAudioPaused(false);
+        setInlineError(msg);
+      },
+    });
   };
 
   // Play question audio by index
@@ -444,6 +410,12 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   const handlePdfUpload = (e: React.ChangeEvent<HTMLInputElement>, target: 'explain' | 'exam') => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setInlineError('');
+
+    if (file.size > 15 * 1024 * 1024) {
+      setInlineError('حجم ملف PDF كبير جداً (الحد الأقصى 15 ميجابايت). يرجى اختيار ملف أصغر أو تقسيم الصفحات.');
+      return;
+    }
 
     if (target === 'explain') {
       setExplainPdfName(file.name);
@@ -453,10 +425,12 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
 
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const dataUrl = ev.target?.result as string;
+      const dataUrl = (ev.target?.result as string) || '';
       if (target === 'explain') {
+        setExplainPdfData(dataUrl);
         setExplainPdfText(`ملف PDF مرفوع: ${file.name}`);
       } else {
+        setExamPdfData(dataUrl);
         setExamPdfText(`ملف امتحان PDF مرفوع: ${file.name}`);
       }
     };
@@ -469,8 +443,9 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
 
   const handleExplainSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    setInlineError('');
     if (!explainText.trim() && explainImages.length === 0 && !explainPdfName) {
-      alert('يرجى كتابة نص، أو رفع صورة، أو رفع ملف PDF للشرح.');
+      setInlineError('يرجى كتابة نص، أو رفع صورة، أو رفع ملف PDF للشرح.');
       return;
     }
 
@@ -490,6 +465,7 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
           text: explainText.trim(),
           images: explainImages,
           pdfText: explainPdfText,
+          pdfData: explainPdfData || undefined,
           level: explainLevel,
           discipline: explainDiscipline,
           studentName: student?.name,
@@ -500,15 +476,16 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
       const data = await res.json();
       if (data && data.success && data.structuredExplanation) {
         setExplainResult(data);
+        setShowAnimatedBoard(true);
         if (data.voiceScript) {
           playTextSpeech(data.voiceScript, data.audioBase64);
         }
       } else {
-        alert(data?.error || 'حدث خطأ أثناء تحليل المحتوى. يرجى التأكد من وضوح الصورة والمحاولة مرة أخرى.');
+        setInlineError(data?.error || 'حدث خطأ أثناء تحليل المحتوى. يرجى التأكد من وضوح الصورة أو النص والمحاولة مرة أخرى.');
       }
     } catch (err) {
       console.error('Explain fetch error:', err);
-      alert('تعذر الاتصال بالخادم. يرجى المحاولة مرة أخرى.');
+      setInlineError('تعذر الاتصال بالخادم. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
     } finally {
       setIsExplaining(false);
     }
@@ -519,8 +496,9 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
   // ===========================================================================
 
   const handleSolveExamSubmit = async () => {
+    setInlineError('');
     if (examImages.length === 0 && !examPdfName && !examRawText.trim()) {
-      alert('يرجى رفع صور ورقة الأسئلة أو ملف PDF للامتحان.');
+      setInlineError('يرجى رفع صور ورقة الأسئلة أو ملف PDF للامتحان أو لصق نص الأسئلة.');
       return;
     }
 
@@ -546,6 +524,7 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
         body: JSON.stringify({
           images: examImages,
           pdfText: examPdfText,
+          pdfData: examPdfData || undefined,
           rawText: examRawText.trim(),
           studentName: student?.name,
           expectedCount: Math.max(examImages.length * 5, 10),
@@ -561,14 +540,23 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
         setExamResult(data);
         setExamProgressStep('تم الانتهاء من حل ورقة الأسئلة ومراجعتها بنجاح!');
       } else {
-        throw new Error(data?.error || 'Empty questions array');
+        setInlineError(data?.error || 'تعذر استخراج أسئلة واضحة من الورقة. يرجى التأكد من وضوح الصور أو لصق النص.');
+        setExamProgressStep('');
       }
     } catch (err) {
-      console.warn('Solve exam caught error, applying resilient mechatronics solver:', err);
-      // Client-side emergency mechatronics solver guarantees the student is never blocked
-      const fallbackExam = generateClientEmergencyExamSolution(Math.max(examImages.length * 5, 10), examRawText);
-      setExamResult(fallbackExam);
-      setExamProgressStep('تم حل ورقة الأسئلة ومراجعتها هندسياً بنجاح عبر محرك الميكاترونكس المتكامل!');
+      console.warn('Solve exam caught error:', err);
+      if (examRawText.trim()) {
+        const fallbackExam = generateClientEmergencyExamSolution(Math.max(examImages.length * 5, 10), examRawText);
+        setExamResult({
+          ...fallbackExam,
+          engineUsed: 'engineering_core',
+          overallClarityNotice: 'تعذر الوصول للخادم، تم عرض نماذج تدريبية مساعدة فقط.',
+        });
+        setExamProgressStep('تم التحليل عبر المحرك المحلي المؤقت.');
+      } else {
+        setInlineError('تعذر الاتصال بخادم التحليل الآن. يرجى التأكد من الاتصال أو المحاولة مرة أخرى.');
+        setExamProgressStep('');
+      }
     } finally {
       setIsSolvingExam(false);
     }
@@ -745,6 +733,23 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
 
       </div>
 
+      {/* Inline Error / Notice Alert */}
+      {inlineError && (
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-3 animate-fade-in">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{inlineError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInlineError('')}
+            className="p-1 rounded-lg hover:bg-rose-200/50 text-rose-600 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* ========================================================= */}
       {/* PERSISTENT DOCTOR AUDIO CONTROLLER BAR                    */}
       {/* ========================================================= */}
@@ -756,9 +761,20 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
               <Volume2 className={`w-5 h-5 ${isPlayingAudio ? 'animate-bounce' : ''}`} />
             </div>
             <div className="min-w-0">
-              <span className="text-xs font-bold text-amber-300 block">صوت دكتور الميكاترونكس (رجل عربي فصيح)</span>
-              <p className="text-xs text-slate-200 truncate max-w-sm">
-                {currentAudioText.slice(0, 70)}...
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-amber-300">صوت دكتور الميكاترونكس (رجل عربي فصيح)</span>
+                {voiceEngineMode && (
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                    voiceEngineMode === 'neural'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-blue-500/20 text-blue-200'
+                  }`}>
+                    {voiceEngineMode === 'neural' ? 'استوديو AI فائق الوضوح' : 'صوت متصفح مُقطّع بدون تكسير'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-200 truncate max-w-sm mt-0.5">
+                {currentAudioText.slice(0, 75)}...
               </p>
             </div>
           </div>
@@ -995,10 +1011,23 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
               {/* Header of explanation */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
                 <div>
-                  <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400">
-                    الشرح الأكاديمي المعتمد
-                  </span>
-                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400">
+                      الشرح الأكاديمي المعتمد
+                    </span>
+                    <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${
+                      explainResult.engineUsed === 'openai' || explainResult.engineUsed === 'gemini'
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                    }`}>
+                      {explainResult.engineUsed === 'openai'
+                        ? 'محرك OpenAI AI البصري'
+                        : explainResult.engineUsed === 'gemini'
+                        ? 'محرك Gemini AI البصري'
+                        : 'المحرك الهندسي المحلي'}
+                    </span>
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1">
                     {explainResult.title}
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
@@ -1006,8 +1035,22 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
+                    type="button"
+                    onClick={() => setShowAnimatedBoard(!showAnimatedBoard)}
+                    className={`px-3.5 py-2.5 rounded-xl font-black text-xs border transition-all cursor-pointer flex items-center gap-1.5 ${
+                      showAnimatedBoard
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4" />
+                    <span>{showAnimatedBoard ? 'إخفاء السبورة المتحركة' : 'عرض السبورة المتحركة'}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => playTextSpeech(explainResult.voiceScript, explainResult.audioBase64)}
                     className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 font-black text-xs shadow-md transition-all cursor-pointer flex items-center gap-2"
                   >
@@ -1017,14 +1060,33 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
                 </div>
               </div>
 
-              {/* Accuracy Notice */}
+              {/* Engine Honesty / Accuracy Notice */}
               {explainResult.accuracyAssessment && (
-                <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-xs flex items-center gap-2.5">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <div className={`p-3.5 rounded-2xl border text-xs flex items-center gap-2.5 ${
+                  explainResult.engineUsed === 'engineering_core' && (explainImages.length > 0 || explainPdfName)
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                }`}>
+                  {explainResult.engineUsed === 'engineering_core' && (explainImages.length > 0 || explainPdfName) ? (
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                  )}
                   <span>
                     {explainResult.accuracyAssessment.notice || 'تم تحليل المحتوى بدقة بدون أي تخمين أو افتراض أرقام غير مؤكدة.'}
                   </span>
                 </div>
+              )}
+
+              {/* Animated Academic Whiteboard */}
+              {showAnimatedBoard && (
+                <AnimatedWhiteboardPlayer
+                  explainResult={explainResult}
+                  onAudioStateChange={(playing) => {
+                    setIsPlayingAudio(playing);
+                    if (!playing) setIsAudioPaused(false);
+                  }}
+                />
               )}
 
               {/* Structured Steps Grid */}
@@ -1261,9 +1323,15 @@ export const SmartDoctorProView: React.FC<SmartDoctorProViewProps> = ({
               <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200 font-black px-3 py-1 rounded-full">
-                      تم فحص الورقة بنجاح ✓
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`text-xs font-black px-3 py-1 rounded-full ${
+                      examResult.engineUsed === 'engineering_core' && examImages.length > 0
+                        ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200'
+                        : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200'
+                    }`}>
+                      {examResult.engineUsed === 'engineering_core' && examImages.length > 0
+                        ? 'وضع التدريب الهندسي المحلي ⚠️'
+                        : 'تم فحص الورقة بنجاح ✓'}
                     </span>
                     <span className="text-xs text-slate-500 font-bold">
                       تم اكتشاف {examResult.totalQuestions} سؤالاً

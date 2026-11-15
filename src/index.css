@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   html, body {
@@ -34,7 +35,7 @@
   }
 }
 
-/* Safe area utilities for modern mobile phones (iPhone dynamic island / notch / gesture bar) */
+/* Safe area utilities for modern mobile phones */
 .pb-safe {
   padding-bottom: max(1rem, env(safe-area-inset-bottom, 1rem));
 }
@@ -43,7 +44,7 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-/* Hide scrollbars on mobile horizontal carousels while keeping touch swipe smooth */
+/* Hide scrollbars on horizontal carousels while keeping touch swipe smooth */
 .scrollbar-none::-webkit-scrollbar,
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -68,4 +69,42 @@
 .animate-progress-shimmer {
   animation: progress-shimmer 2.2s infinite ease-in-out;
 }
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes draw-stroke {
+  from {
+    stroke-dashoffset: 1000;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-draw-stroke {
+  stroke-dasharray: 1000;
+  stroke-dashoffset: 1000;
+  animation: draw-stroke 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Academic Whiteboard Dot-Grid Background */
+.whiteboard-grid-bg {
+  background-color: #ffffff;
+  background-image: radial-gradient(#cbd5e1 1.1px, transparent 1.1px);
+  background-size: 20px 20px;
+}
+
 

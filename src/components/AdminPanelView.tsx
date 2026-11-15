@@ -243,12 +243,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setIsAuthenticated(false);
   };
 
+  const handleUnauthorizedAdmin = (status: number) => {
+    if (status === 401 || status === 403) {
+      localStorage.removeItem('mct_admin_token');
+      setIsAuthenticated(false);
+    }
+  };
+
   const loadStats = async () => {
     try {
       const res = await fetch('/api/admin/stats', { headers: getAuthHeader() });
       if (res.ok) {
         const data = await res.json();
         setStats(data);
+      } else {
+        handleUnauthorizedAdmin(res.status);
       }
     } catch (e) {
       console.error(e);
@@ -261,6 +270,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       if (res.ok) {
         const data = await res.json();
         setRequests(data.requests || []);
+      } else {
+        handleUnauthorizedAdmin(res.status);
       }
     } catch (e) {
       console.error(e);
@@ -276,6 +287,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         if (data.stats) {
           setCodeStats(data.stats);
         }
+      } else {
+        handleUnauthorizedAdmin(res.status);
       }
     } catch (e) {
       console.error(e);
@@ -288,6 +301,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       if (res.ok) {
         const data = await res.json();
         setStudents(data.students || []);
+      } else {
+        handleUnauthorizedAdmin(res.status);
       }
     } catch (e) {
       console.error(e);
@@ -866,15 +881,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   };
 
   const handleToggleCode = async (code: string) => {
+    setStatusUpdatingCode(code);
     try {
-      await fetch(`/api/admin/codes/${code}/toggle`, {
+      const res = await fetch(`/api/admin/codes/${encodeURIComponent(code)}/toggle`, {
         method: 'POST',
         headers: getAuthHeader(),
       });
-      loadCodes();
-      loadStats();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setCodeSuccessMsg('');
+        alert(err.error || 'تعذر تغيير حالة الكود.');
+        return;
+      }
+      await Promise.all([loadCodes(), loadStats(), loadStudents()]);
     } catch (e) {
       console.error(e);
+    } finally {
+      setStatusUpdatingCode(null);
     }
   };
 
@@ -2043,9 +2066,107 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               )}
 
               {/* TAB 4: ACTIVATION CODES */}
-              {activeTab === 'codes' && (
+              {activeTab === 'codes' && (() => {
+                const filteredCodes = codes.filter((c) => {
+                  const cType = c.type || (c.code.toUpperCase().startsWith('AB-') ? 'yearly' : c.planType === 'yearly' ? 'yearly' : 'monthly');
+                  const cStatus = c.status || (c.isActive === false ? 'suspended' : c.isUsed ? 'used' : 'unused');
+                  const matchesType = codeFilterType === 'all' || cType === codeFilterType;
+                  const matchesStatus = codeFilterStatus === 'all' || cStatus === codeFilterStatus;
+                  const q = codeSearchQuery.trim().toLowerCase();
+                  const stName = (c.studentName || c.usedByName || c.usedByStudents?.[0]?.studentName || '').toLowerCase();
+                  const stPhone = (c.phone || c.usedByStudents?.[0]?.phone || '').toLowerCase();
+                  const matchesSearch = !q || c.code.toLowerCase().includes(q) || stName.includes(q) || stPhone.includes(q);
+                  return matchesType && matchesStatus && matchesSearch;
+                });
+
+                return (
                 <div className="space-y-6">
                   
+                  {/* Code Stats Summary Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[11px] font-bold text-slate-500 block">إجمالي الأكواد</span>
+                      <span className="text-2xl font-black text-slate-900 dark:text-white font-mono">
+                        {codeStats.totalCodes || codes.length}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50">
+                      <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 block">أكواد متاحة (غير مستخدمة)</span>
+                      <span className="text-2xl font-black text-emerald-700 dark:text-emerald-300 font-mono">
+                        {codeStats.unusedCodes || codes.filter((c) => c.isActive !== false && !c.isUsed && c.status !== 'used').length}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50">
+                      <span className="text-[11px] font-bold text-blue-700 dark:text-blue-400 block">أكواد مستخدمة</span>
+                      <span className="text-2xl font-black text-blue-700 dark:text-blue-300 font-mono">
+                        {codeStats.usedCodes || codes.filter((c) => c.isUsed || c.status === 'used').length}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50">
+                      <span className="text-[11px] font-bold text-rose-700 dark:text-rose-400 block">أكواد معطلة / موقوفة</span>
+                      <span className="text-2xl font-black text-rose-700 dark:text-rose-300 font-mono">
+                        {codeStats.suspendedCodes || codes.filter((c) => c.isActive === false || c.status === 'suspended').length}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick Actions Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsBatchGenerateOpen(true)}
+                        className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Layers className="w-4 h-4" />
+                        <span>توليد دفعة أكواد (Batch)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualError('');
+                          setIsManualActivateOpen(true);
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Zap className="w-4 h-4" />
+                        <span>تفعيل يدوي لطالب</span>
+                      </button>
+                    </div>
+
+                    {/* Export CSV Menu */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setIsExportMenuOpen(!isExportMenuOpen)}
+                        className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>تصدير CSV</span>
+                      </button>
+                      {isExportMenuOpen && (
+                        <div className="absolute left-0 mt-2 w-48 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-30 p-1.5 space-y-1 text-xs font-bold">
+                          <button type="button" onClick={() => handleExportCodes('all')} className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer block">
+                            تصدير جميع الأكواد
+                          </button>
+                          <button type="button" onClick={() => handleExportCodes('unused')} className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer block text-emerald-600">
+                            الأكواد المتاحة فقط
+                          </button>
+                          <button type="button" onClick={() => handleExportCodes('used')} className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer block text-blue-600">
+                            الأكواد المستخدمة فقط
+                          </button>
+                          <button type="button" onClick={() => handleExportCodes('monthly')} className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer block">
+                            الأكواد الشهرية (AS-)
+                          </button>
+                          <button type="button" onClick={() => handleExportCodes('yearly')} className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer block">
+                            الأكواد السنوية (AB-)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Code Generator Card */}
                   <div className="p-5 rounded-3xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-4">
                     <div className="flex items-center justify-between">
@@ -2126,19 +2247,53 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         <button
                           type="submit"
                           disabled={codeLoading}
-                          className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <Plus className="w-4 h-4" />
-                          <span>إنشاء الكود الآن</span>
+                          <span>{codeLoading ? 'جاري الإنشاء...' : 'إنشاء الكود الآن'}</span>
                         </button>
                       </div>
                     </form>
                   </div>
 
+                  {/* Search & Filter Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <div className="sm:col-span-2 relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={codeSearchQuery}
+                        onChange={(e) => setCodeSearchQuery(e.target.value)}
+                        placeholder="ابحث بالكود، اسم الطالب، أو رقم الهاتف..."
+                        className="w-full pr-9 pl-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={codeFilterType}
+                      onChange={(e) => setCodeFilterType(e.target.value as any)}
+                      className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                    >
+                      <option value="all">جميع الأنواع</option>
+                      <option value="monthly">شهري (AS-)</option>
+                      <option value="yearly">سنوي (AB-)</option>
+                    </select>
+                    <select
+                      value={codeFilterStatus}
+                      onChange={(e) => setCodeFilterStatus(e.target.value as any)}
+                      className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
+                    >
+                      <option value="all">جميع الحالات</option>
+                      <option value="unused">نشط متاح</option>
+                      <option value="used">مُستخدم</option>
+                      <option value="suspended">موقوف / معطل</option>
+                      <option value="expired">منتهي</option>
+                    </select>
+                  </div>
+
                   {/* Codes Table */}
                   <div className="space-y-3">
                     <h4 className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center justify-between">
-                      <span>قائمة أكواد التفعيل المسجلة ({codes.length})</span>
+                      <span>قائمة أكواد التفعيل ({filteredCodes.length} من أصل {codes.length})</span>
                       <button
                         onClick={loadCodes}
                         className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
@@ -2161,8 +2316,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {codes.map((c) => (
-                            <tr key={c.code} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          {filteredCodes.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="p-8 text-center text-slate-400 font-bold">
+                                لا توجد أكواد مطابقة لمعايير البحث الحالية.
+                              </td>
+                            </tr>
+                          ) : filteredCodes.map((c) => {
+                            const status = c.status || (c.isActive === false ? 'suspended' : c.isUsed ? 'used' : 'unused');
+                            const studentLabel = c.studentName || c.usedByName || c.usedByStudents?.[0]?.studentName;
+                            const phoneLabel = c.phone || c.usedByStudents?.[0]?.phone;
+                            const usedDate = c.activatedAt || c.usedAt || c.usedByStudents?.[0]?.usedAt;
+                            const isBusy = statusUpdatingCode === c.code;
+                            return (
+                            <tr key={c.id || c.code} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                               <td className="p-3">
                                 <div className="flex items-center gap-2">
                                   <span className="font-mono font-black text-sm text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
@@ -2179,18 +2346,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               </td>
                               <td className="p-3">
                                 <span className="font-semibold">
-                                  {c.planType === 'yearly' ? 'سنوي' : 'شهري'} ({c.durationDays} يوم)
+                                  {(c.type === 'yearly' || c.planType === 'yearly') ? 'سنوي' : 'شهري'} ({c.durationDays} يوم)
                                 </span>
                               </td>
                               <td className="p-3 font-mono">
-                                {c.usedCount || (c.isUsed ? 1 : 0)} / {c.maxUses || 1}
+                                {c.timesUsed ?? c.usedCount ?? (c.isUsed ? 1 : 0)} / {c.maxUses || 1}
                               </td>
                               <td className="p-3">
-                                {c.usedByName ? (
+                                {studentLabel || phoneLabel ? (
                                   <div>
-                                    <div className="font-bold text-slate-800 dark:text-slate-200">{c.usedByName}</div>
+                                    <div className="font-bold text-slate-800 dark:text-slate-200">{studentLabel || 'طالب مفعل'}</div>
                                     <div className="text-[10px] text-slate-400">
-                                      {c.usedAt ? new Date(c.usedAt).toLocaleDateString('ar-YE') : '-'}
+                                      {phoneLabel ? `${phoneLabel} • ` : ''}{usedDate ? new Date(usedDate).toLocaleDateString('ar-YE') : '-'}
                                     </div>
                                   </div>
                                 ) : (
@@ -2199,21 +2366,42 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               </td>
                               <td className="p-3">
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  c.isActive !== false && !c.isUsed
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                  status === 'suspended' || c.isActive === false
+                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                                    : status === 'used'
+                                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                                      : status === 'expired'
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                                 }`}>
-                                  {c.isActive === false ? 'معطل' : c.isUsed ? 'مُستخدم' : 'نشط متاح'}
+                                  {status === 'suspended' || c.isActive === false
+                                    ? 'معطل / موقوف'
+                                    : status === 'used'
+                                      ? 'مُستخدم'
+                                      : status === 'expired'
+                                        ? 'منتهي'
+                                        : 'نشط متاح'}
                                 </span>
                               </td>
                               <td className="p-3 text-center">
-                                <div className="flex items-center justify-center gap-1">
+                                <div className="flex items-center justify-center gap-1 flex-wrap">
                                   <button
+                                    disabled={isBusy}
                                     onClick={() => handleToggleCode(c.code)}
-                                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200 cursor-pointer disabled:opacity-50"
                                   >
-                                    {c.isActive === false ? 'تفعيل' : 'تعطيل'}
+                                    {c.isActive === false || status === 'suspended' ? 'تفعيل' : 'تعطيل'}
                                   </button>
+                                  {status === 'used' && (
+                                    <button
+                                      disabled={isBusy}
+                                      onClick={() => handleUpdateCodeStatus(c.code, 'unused')}
+                                      className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[11px] font-bold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                                      title="فك الربط وإعادة الكود متاحاً"
+                                    >
+                                      إعادة إتاحة
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => handleDeleteCode(c.code)}
                                     className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
@@ -2224,14 +2412,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                          );})}
                         </tbody>
                       </table>
                     </div>
                   </div>
 
                 </div>
-              )}
+                );
+              })()}
 
               {/* TAB 4.5: REFERENCES MANAGEMENT */}
               {activeTab === 'references' && (
@@ -3499,6 +3688,176 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
               </div>
 
+            </div>
+          </div>
+        )}
+
+        {/* Batch Generation Modal */}
+        {isBatchGenerateOpen && (
+          <div className="fixed inset-0 z-[130] bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-fade-in">
+              <div className="px-6 py-4 bg-gradient-to-l from-indigo-700 to-blue-700 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-5 h-5" />
+                  <h4 className="font-black text-base">توليد دفعة أكواد اشتراك</h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBatchGenerateOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handleBatchCreateCodes} className="p-6 space-y-4 text-right">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    نوع الاشتراك للدفعة
+                  </label>
+                  <select
+                    value={batchPlanType}
+                    onChange={(e) => setBatchPlanType(e.target.value as 'monthly' | 'yearly')}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100"
+                  >
+                    <option value="monthly">اشتراك شهري (30 يومًا — يبدأ بـ AS-)</option>
+                    <option value="yearly">اشتراك سنوي (365 يومًا — يبدأ بـ AB-)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    عدد الأكواد المطلوب توليدها (1 – 100)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={batchCount}
+                    onChange={(e) => setBatchCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100 font-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="submit"
+                    disabled={batchLoading}
+                    className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-lg shadow-indigo-600/20"
+                  >
+                    {batchLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    <span>{batchLoading ? 'جاري التوليد...' : `توليد ${batchCount} كود الآن`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsBatchGenerateOpen(false)}
+                    className="px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-sm cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Manual Student Activation Modal */}
+        {isManualActivateOpen && (
+          <div className="fixed inset-0 z-[130] bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-fade-in">
+              <div className="px-6 py-4 bg-gradient-to-l from-amber-600 to-orange-600 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5" />
+                  <h4 className="font-black text-base">تفعيل اشتراك طالب يدوياً</h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsManualActivateOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handleManualActivate} className="p-6 space-y-4 text-right">
+                {manualError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{manualError}</span>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    رقم هاتف الطالب (واتساب) *
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      placeholder="77xxxxxxx"
+                      value={manualStudentPhone}
+                      onChange={(e) => setManualStudentPhone(e.target.value)}
+                      className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    اسم الطالب (اختياري)
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="text"
+                      placeholder="مثال: أحمد علي"
+                      value={manualStudentName}
+                      onChange={(e) => setManualStudentName(e.target.value)}
+                      className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    كود التفعيل (اتركه فارغاً لتوليد كود جديد تلقائياً)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="AS-12345 أو AB-12345 أو 7820"
+                    value={manualCodeInput}
+                    onChange={(e) => setManualCodeInput(e.target.value.toUpperCase())}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    خطة الاشتراك
+                  </label>
+                  <select
+                    value={manualPlanType}
+                    onChange={(e) => setManualPlanType(e.target.value as 'monthly' | 'yearly')}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100"
+                  >
+                    <option value="monthly">اشتراك شهري (30 يومًا)</option>
+                    <option value="yearly">اشتراك سنوي (365 يومًا)</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="submit"
+                    disabled={manualLoading}
+                    className="flex-1 py-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-lg shadow-amber-600/20"
+                  >
+                    {manualLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>{manualLoading ? 'جاري التفعيل...' : 'تفعيل الآن وتجهيز رسالة واتساب'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsManualActivateOpen(false)}
+                    className="px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-sm cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

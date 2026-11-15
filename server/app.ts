@@ -451,6 +451,9 @@ router.post('/auth/register', (req, res) => {
             remainingHours: subDetails.remainingHours,
             isActivated: subDetails.isActivated,
             isExpired: subDetails.isExpired,
+            isTrial: subDetails.isTrial,
+            trialStartedAt: subDetails.trialStartedAt,
+            trialExpiresAt: subDetails.trialExpiresAt,
             completedLessons: progress.completedLessons || [],
             quizScores: progress.quizScores || {},
           },
@@ -699,6 +702,9 @@ function getSubscriptionDetails(userId: string) {
       remainingHours: 0,
       isActivated: false,
       isExpired: false,
+      isTrial: false,
+      trialStartedAt: undefined as string | undefined,
+      trialExpiresAt: undefined as string | undefined,
     };
   }
 
@@ -706,6 +712,9 @@ function getSubscriptionDetails(userId: string) {
   let remainingHours = 0;
   let isActivated = false;
   let isExpired = false;
+  const isTrial = Boolean(sub.activationMethod === 'free_trial' || sub.code === 'FREE-TRIAL-24H');
+  const trialStartedAt = sub.trialStartedAt;
+  const trialExpiresAt = sub.trialExpiresAt;
 
   if (sub) {
     if (sub.status === 'active') {
@@ -737,7 +746,7 @@ function getSubscriptionDetails(userId: string) {
     }
   }
 
-  return { sub, remainingDays, remainingHours, isActivated, isExpired };
+  return { sub, remainingDays, remainingHours, isActivated, isExpired, isTrial, trialStartedAt, trialExpiresAt };
 }
 
 // Student / User Login (Strictly Phone Number + Password)
@@ -793,7 +802,7 @@ router.post('/auth/login', (req, res) => {
   db.updateUser(user.id, { lastLoginAt: user.lastLoginAt });
 
   const token = generateAuthToken(user);
-  const { sub, remainingDays, remainingHours, isActivated, isExpired } = getSubscriptionDetails(user.id);
+  const { sub, remainingDays, remainingHours, isActivated, isExpired, isTrial, trialStartedAt, trialExpiresAt } = getSubscriptionDetails(user.id);
   const progress = db.getStudentProgress(user.id);
 
   if (user.role === 'student' && sub?.status === 'suspended') {
@@ -802,10 +811,10 @@ router.post('/auth/login', (req, res) => {
     });
   }
 
-  const welcomeMessage = (user.role === 'student' && !isActivated)
-    ? `مرحبًا بك يا باشمهندس ${user.name}. حسابك مسجل، يمكنك إدخال كود التفعيل لتأكيد اشتراكك وبدء التصفح.`
+  const welcomeMessage = (user.role === 'student' && !isActivated && !isExpired)
+    ? `مرحبًا بك يا باشمهندس ${user.name}. لديك تجربة مجانية لمدة 24 ساعة تبدأ فور فتح أي خدمة، أو يمكنك إدخال كود التفعيل الآن.`
     : (user.role === 'student' && isExpired)
-      ? `انتهت صلاحية اشتراكك يا باشمهندس ${user.name}. يرجى تجديد الاشتراك للحصول على إمكانية الوصول الكامل.`
+      ? `انتهت صلاحية ${isTrial ? 'التجربة المجانية (24 ساعة)' : 'اشتراكك'} يا باشمهندس ${user.name}. يرجى الاشتراك أو إدخال كود التفعيل للمتابعة.`
       : `مرحبًا بك يا باشمهندس ${user.name}! تم تسجيل الدخول بنجاح.`;
 
   const studentObj = {
@@ -825,6 +834,9 @@ router.post('/auth/login', (req, res) => {
     remainingHours,
     isActivated,
     isExpired,
+    isTrial,
+    trialStartedAt,
+    trialExpiresAt,
     completedLessons: progress.completedLessons || [],
     quizScores: progress.quizScores || {},
   };
@@ -1053,7 +1065,7 @@ router.post('/student/change-password', requireAuth, (req: AuthenticatedRequest,
 // Current User Profile & Subscription Status
 router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
-  const { sub, remainingDays, isActivated, isExpired } = getSubscriptionDetails(user.id);
+  const { sub, remainingDays, remainingHours, isActivated, isExpired, isTrial, trialStartedAt, trialExpiresAt } = getSubscriptionDetails(user.id);
   const progress = db.getStudentProgress(user.id);
 
   res.json({
@@ -1081,8 +1093,12 @@ router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
       subscriptionStartDate: sub?.startDate,
       subscriptionEndDate: sub?.expiryDate,
       remainingDays,
+      remainingHours,
       isActivated,
       isExpired,
+      isTrial,
+      trialStartedAt,
+      trialExpiresAt,
       completedLessons: progress.completedLessons || [],
       quizScores: progress.quizScores || {},
     },
@@ -1090,10 +1106,140 @@ router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
       ? {
           ...sub,
           remainingDays,
+          remainingHours,
           isActivated,
           isExpired,
+          isTrial,
+          trialStartedAt,
+          trialExpiresAt,
         }
       : null,
+  });
+});
+
+// Start 24-Hour Free Trial on First Service Use
+router.post('/student/start-trial', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
+  const progress = db.getStudentProgress(user.id);
+
+  if (user.role === 'admin') {
+    return res.json({
+      success: true,
+      alreadyActive: true,
+      student: {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        university: user.university,
+        studyLevel: user.studyLevel,
+        major: user.major,
+        role: user.role,
+        isActivated: true,
+        isExpired: false,
+        isTrial: false,
+        remainingDays: 365,
+        remainingHours: 8760,
+        completedLessons: progress.completedLessons || [],
+        quizScores: progress.quizScores || {},
+      },
+    });
+  }
+
+  const currentDetails = getSubscriptionDetails(user.id);
+  const existingSub = currentDetails.sub;
+
+  // 1. Already active (paid or active trial)
+  if (currentDetails.isActivated && !currentDetails.isExpired && existingSub) {
+    return res.json({
+      success: true,
+      alreadyActive: true,
+      student: {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        email: user.email,
+        university: user.university,
+        studyLevel: user.studyLevel,
+        major: user.major,
+        role: user.role,
+        subscriptionPlan: existingSub.plan,
+        subscriptionStatus: existingSub.status,
+        subscriptionStartDate: existingSub.startDate,
+        subscriptionEndDate: existingSub.expiryDate,
+        remainingDays: currentDetails.remainingDays,
+        remainingHours: currentDetails.remainingHours,
+        isActivated: true,
+        isExpired: false,
+        isTrial: currentDetails.isTrial,
+        trialStartedAt: currentDetails.trialStartedAt,
+        trialExpiresAt: currentDetails.trialExpiresAt,
+        completedLessons: progress.completedLessons || [],
+        quizScores: progress.quizScores || {},
+      },
+    });
+  }
+
+  // 2. Trial already used & expired, or paid subscription expired
+  if (existingSub?.trialStartedAt || existingSub?.activationMethod === 'free_trial' || currentDetails.isExpired) {
+    return res.status(403).json({
+      success: false,
+      trialUsed: true,
+      requireSubscription: true,
+      error: 'انتهت فترة التجربة المجانية (24 ساعة). يرجى اختيار خطة اشتراك أو إدخال كود التفعيل للمتابعة.',
+    });
+  }
+
+  // 3. First service use -> start 24-hour free trial right now!
+  const now = new Date();
+  const expiryDate = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const trialSub: DBSubscription = {
+    id: existingSub?.id || `sub-trial-${Date.now()}`,
+    userId: user.id,
+    studentId: user.id,
+    phone: user.phone,
+    code: 'FREE-TRIAL-24H',
+    type: 'monthly',
+    plan: 'monthly',
+    status: 'active',
+    startDate: now.toISOString(),
+    expiryDate: expiryDate.toISOString(),
+    createdAt: existingSub?.createdAt || now.toISOString(),
+    activatedAt: now.toISOString(),
+    trialStartedAt: now.toISOString(),
+    trialExpiresAt: expiryDate.toISOString(),
+    activationMethod: 'free_trial',
+    notes: 'تجربة مجانية لمدة 24 ساعة بدأت عند أول استخدام لخدمات الأكاديمية',
+  };
+  db.createOrUpdateSubscription(trialSub);
+
+  return res.json({
+    success: true,
+    trialActivated: true,
+    message: 'تم تفعيل تجربتك المجانية لمدة 24 ساعة الآن! استمتع بجميع خدمات الأكاديمية.',
+    student: {
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      email: user.email,
+      university: user.university,
+      studyLevel: user.studyLevel,
+      major: user.major,
+      role: user.role,
+      subscriptionPlan: 'monthly',
+      subscriptionStatus: 'active',
+      subscriptionStartDate: trialSub.startDate,
+      subscriptionEndDate: trialSub.expiryDate,
+      remainingDays: 1,
+      remainingHours: 24,
+      isActivated: true,
+      isExpired: false,
+      isTrial: true,
+      trialStartedAt: trialSub.trialStartedAt,
+      trialExpiresAt: trialSub.trialExpiresAt,
+      completedLessons: progress.completedLessons || [],
+      quizScores: progress.quizScores || {},
+    },
+    subscription: trialSub,
   });
 });
 
@@ -1291,8 +1437,10 @@ router.post('/activate-code', (req: AuthenticatedRequest, res) => {
       subscription: {
         ...updatedSub,
         remainingDays: durationDays,
+        remainingHours: durationDays * 24,
         isActivated: true,
         isExpired: false,
+        isTrial: false,
       },
       student: {
         id: targetUser.id,
@@ -1308,8 +1456,10 @@ router.post('/activate-code', (req: AuthenticatedRequest, res) => {
         subscriptionStartDate: updatedSub.startDate,
         subscriptionEndDate: updatedSub.expiryDate,
         remainingDays: durationDays,
+        remainingHours: durationDays * 24,
         isActivated: true,
         isExpired: false,
+        isTrial: false,
         completedLessons: progress.completedLessons || [],
         quizScores: progress.quizScores || {},
       },
@@ -1357,6 +1507,12 @@ router.post('/subscription-request', (req, res) => {
 // Public Subjects List
 router.get('/subjects', (req, res) => {
   res.json({ subjects, lessons });
+});
+
+// Get Student Progress (including Physics Lab state persistence)
+router.get('/student/progress', requireAuth, (req: AuthenticatedRequest, res) => {
+  const progress = db.getStudentProgress(req.user!.id);
+  res.json({ success: true, progress });
 });
 
 // Update Student Progress
@@ -2789,16 +2945,33 @@ router.delete('/admin/codes/:codeId', requireAuth, requireAdmin, async (req, res
   }
 });
 
-// Admin Toggle Code Status
-router.patch('/admin/codes/:codeId/toggle', requireAuth, requireAdmin, (req, res) => {
+// Admin Toggle Code Status (supports both POST and PATCH, matches by id or code)
+const handleToggleCodeRequest = (req: Request, res: Response) => {
   const { codeId } = req.params;
   const codes = db.getAllActivationCodes();
-  const target = codes.find((c) => c.id === codeId);
+  const cleanId = decodeURIComponent(codeId || '').trim().toUpperCase();
+  const target = codes.find((c) => c.id === codeId || (c.code && c.code.trim().toUpperCase() === cleanId));
   if (!target) return res.status(404).json({ error: 'الكود غير موجود.' });
 
-  const updated = db.updateActivationCode(codeId, { isActive: !target.isActive });
+  const nextActive = target.isActive === false;
+  const nextStatus = nextActive ? (target.isUsed ? 'used' : 'unused') : 'suspended';
+
+  if (target.studentId || target.phone) {
+    const userSub = target.studentId ? db.getSubscriptionByUserId(target.studentId) : db.getSubscriptionByPhone(target.phone!);
+    if (userSub) {
+      userSub.status = nextActive ? 'active' : 'suspended';
+      db.createOrUpdateSubscription(userSub);
+    }
+  }
+
+  const updated = db.updateActivationCode(target.code, {
+    isActive: nextActive,
+    status: nextStatus as any,
+  });
   res.json({ success: true, code: updated });
-});
+};
+router.patch('/admin/codes/:codeId/toggle', requireAuth, requireAdmin, handleToggleCodeRequest);
+router.post('/admin/codes/:codeId/toggle', requireAuth, requireAdmin, handleToggleCodeRequest);
 
 // Admin Requests List
 router.get('/admin/requests', requireAuth, requireAdmin, (req, res) => {

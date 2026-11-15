@@ -50,6 +50,9 @@ export interface StudentProfile {
   remainingHours?: number;
   isActivated: boolean;
   isExpired: boolean;
+  isTrial?: boolean;
+  trialStartedAt?: string;
+  trialExpiresAt?: string;
   preferredVoiceGender?: 'male' | 'female';
   preferredVoiceId?: string;
   completedLessons: string[];

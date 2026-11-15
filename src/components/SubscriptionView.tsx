@@ -4,6 +4,8 @@ import { Check, Zap, Sparkles, ArrowLeft, ShieldCheck } from 'lucide-react';
 interface SubscriptionViewProps {
   onSelectPlan: (plan: 'monthly' | 'yearly') => void;
   onBack: () => void;
+  onOpenCode?: () => void;
+  backLabel?: string;
   monthlyPriceUSD: number;
   yearlyPriceUSD: number;
 }
@@ -11,6 +13,8 @@ interface SubscriptionViewProps {
 export const SubscriptionView: React.FC<SubscriptionViewProps> = ({
   onSelectPlan,
   onBack,
+  onOpenCode,
+  backLabel = 'الرجوع لتعديل بيانات الطالب',
   monthlyPriceUSD = 20,
   yearlyPriceUSD = 200,
 }) => {
@@ -160,13 +164,23 @@ export const SubscriptionView: React.FC<SubscriptionViewProps> = ({
         })}
       </div>
 
-      {/* Back button */}
-      <div className="flex justify-center mt-8">
+      {/* Activation Code & Back buttons */}
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mt-8">
+        {onOpenCode && (
+          <button
+            type="button"
+            onClick={onOpenCode}
+            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-md cursor-pointer transition-all"
+          >
+            لدي كود تفعيل بالفعل — أدخل الكود الآن 🔑
+          </button>
+        )}
         <button
+          type="button"
           onClick={onBack}
           className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 underline cursor-pointer"
         >
-          الرجوع لتعديل بيانات الطالب
+          {backLabel}
         </button>
       </div>
 
